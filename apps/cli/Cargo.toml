@@ -12,6 +12,7 @@ path = "src/main.rs"
 qq-agent-storage.workspace = true
 qq-agent-migrator.workspace = true
 qq-agent-modules.workspace = true
+qq-agent-plugin-host.workspace = true
 qq-agent-core.workspace = true
 clap.workspace = true
 anyhow.workspace = true

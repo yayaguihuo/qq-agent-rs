@@ -12,58 +12,80 @@
 
 **`qq-agent-rs` 的目标**是用 Rust 重写底层引擎，在**100% 兼容并无损继承原版记忆与聊天记录**的前提下，彻底解决高内存占用与日常卡顿问题，同时为遇到类似痛点的社区用户提供一份可参考的开源实现。
 
-## 核心设计目标
+## 核心特性（v0.1.0 全阶段就绪）
 
-* **极致轻量与流畅**：使用 Tauri v2（系统原生 WebView2）取代 Electron，消除数百 MB 浏览器运行时开销；基于 `tokio` 异步驱动网络与磁盘 I/O。
-* **SQLite + FTS5 存储引擎**：以单库 SQLite（WAL 模式）替代数万个散装会话 JSON 与超大单群 JSON，实现启动零全盘扫描、异步无阻塞落盘与毫秒级历史消息全文检索。
-* **老用户记忆零损失迁移**：内置只读 `data-v05` 迁移工具，原版数据目录原封不动，一键导入长期记忆（`memory-plus`）、人物簿（`char-book`）、知识库（`knowledge-base`）与完整群/私聊记录（`messages`）。
-* **核心原生化 + 插件进程隔离**：记忆、翻旧账、知识库、费用统计、表情包索引等高频能力由 Rust 原生内置；低频与外部脚本类扩展通过 MCP 协议或独立子进程接入，单个插件异常绝不拖垮主程序。
+* **极致轻量与流畅**：使用 Tauri v2（系统原生 WebView2，**零 Node/Vite 构建依赖**）取代 Electron；基于 `tokio` 异步驱动网络与磁盘 I/O。
+* **SQLite WAL + FTS5 存储引擎**：单库 SQLite 替代数万个散装 JSON，支持并发读写无阻塞、FTS5 + 中文子串回退毫秒级检索，以及独立于记忆库的 `sessions` 滚动清理。
+* **老用户记忆零损失迁移**：内置只读 `data-v05` 迁移器，原版目录原封不动，幂等导入聊天记录、长期/短期记忆、角色簿、知识库（按内容哈希增量同步）与统一表情包索引。
+* **原生高频模块 + 插件进程隔离**：上下文/记忆/知识库自动注入、短气泡拆分、Token 费用账本均由 Rust 原生实现；外部脚本与 MCP Server 通过 `crates/plugin-host` 独立子进程 + 超时熔断隔离运行。
 
-## 架构对比（原版 Electron 0.5.x vs `qq-agent-rs`）
+## 快速开始
 
-| 维度 | 原版 Electron + JSON 架构 | `qq-agent-rs`（Rust + Tauri v2） |
-| :--- | :--- | :--- |
-| **桌面运行时** | Electron（内置 Chromium + Node.js） | Tauri v2（Rust 后端 + 系统 WebView2） |
-| **消息与会话存储** | 散装 `sessions/*.json` + 巨型单群 JSON | SQLite（WAL 模式）+ FTS5 全文索引 |
-| **I/O 与并发模型** | Node 主线程（早期版本含同步落盘） | `tokio` 多线程异步调度，主界面零阻塞 |
-| **记忆与翻旧账** | 全量加载或遍历大文件 | 结构化表 + FTS5 毫秒级检索，兼容原版导入 |
-| **扩展隔离** | 同进程加载 + 0.4 兼容垫片 | 高频模块原生内置 + MCP / 独立子进程扩展 |
-| **协议兼容** | OneBot v11 + 多方言 LLM | 保持兼容 OneBot v11（NapCat / Lagrange / LLOneBot）与主流 LLM API |
+### 1. 准备配置
 
-## 项目状态与路线图
+```powershell
+copy config.example.toml config.local.toml
+```
 
-项目当前处于 **Phase 0（架构设计与建仓规划）**，完整技术设计见 [ARCHITECTURE_AND_ROADMAP.md](./ARCHITECTURE_AND_ROADMAP.md)。
+编辑 `config.local.toml`（已被 `.gitignore` 忽略），填入 OneBot v11 WebSocket 地址、LLM API 与 `allow_groups` 测试群。
 
-* **Phase 1 — Rust 核心引擎与无损数据迁移（CLI 可运行）**：搭建 Cargo Workspace、SQLite WAL/FTS5 Schema、`data-v05` 只读导入器、OneBot v11 WebSocket 收发与多方言 LLM 流式对话。
-* **Phase 2 — 核心能力原生化**：原生实现记忆管理（兼容 `memory-plus` / `char-book`）、毫秒级翻旧账（FTS5）、本地知识库检索、表情包索引与 Token 账本。
-* **Phase 3 — Tauri v2 桌面端**：提供系统托盘、实时内存与日志面板、配置管理、记忆与角色簿可视化编辑、会话调试视图。
-* **Phase 4 — 插件生态与社区发布**：接入 MCP Server 与外部 Python/Node 技能子进程桥接，配置 GitHub Actions 自动构建 Windows 安装包，并发布同场景性能对比基准。
+### 2. 只读迁移原版数据（可选）
 
-## 仓库计划结构
+```powershell
+cargo run --release -p qq-agent-cli -- migrate --from "你的\QQ Agent\data-v05"
+```
+
+### 3. 启动桌面控制台或无头 CLI
+
+```powershell
+# 方式 A：启动 Tauri v2 桌面控制台（总览/启停引擎/FTS5检索/记忆管理/分页流水/配置/迁移）
+cargo run --release -p qq-agent-desktop
+
+# 方式 B：启动无头命令行引擎（适合后台/服务器常驻）
+cargo run --release -p qq-agent-cli -- serve --config config.local.toml
+```
+
+### 4. 常用命令行工具
+
+```powershell
+# 查看 6 张核心表统计
+qq-agent-cli status
+
+# 翻旧账 / 查知识库 / 搜表情包 / 查 Token 费用账本
+qq-agent-cli search "关键词"
+qq-agent-cli kb-search "关键词"
+qq-agent-cli stickers "关键词"
+qq-agent-cli cost --days 7
+
+# 脱敏万级数据性能基准测试
+qq-agent-cli bench --count 10000
+
+# 隔离运行外部子进程技能（带超时熔断）
+qq-agent-cli plugin-run --timeout-ms 5000 cmd /C "echo hello"
+```
+
+详细迁移步骤与基准测试说明见 [docs/MIGRATION_AND_BENCHMARK.md](./docs/MIGRATION_AND_BENCHMARK.md)，完整架构设计见 [ARCHITECTURE_AND_ROADMAP.md](./ARCHITECTURE_AND_ROADMAP.md)。
+
+## 仓库结构
 
 ```text
 qq-agent-rs/
 ├── crates/
-│   ├── core/          # 对话调度、人设与上下文拼装、事件总线
-│   ├── storage/       # SQLite (WAL + FTS5) 数据层与自动迁移
-│   ├── migrator/      # data-v05 只读导入器（记忆 / 角色簿 / 知识库 / 聊天记录）
+│   ├── core/          # 对话调度、人设与上下文拼装、短气泡发送、引擎启停与日志缓冲
+│   ├── storage/       # SQLite (WAL + FTS5) 数据层、分页查询与会话滚动清理
+│   ├── migrator/      # data-v05 只读幂等导入器（消息 / 记忆 / 角色簿 / 知识库 / 表情包）
 │   ├── onebot/        # OneBot v11 WebSocket 客户端与消息段编解码
-│   ├── llm/           # OpenAI / Anthropic / Gemini 多方言流式客户端
-│   ├── modules/       # 原生内置模块（记忆、翻旧账、知识库、表情包、账本）
-│   └── plugin-host/   # MCP 客户端与外部子进程插件隔离宿主
+│   ├── llm/           # OpenAI 兼容 LLM 客户端
+│   ├── modules/       # 原生高频模块（上下文、翻旧账、知识库、表情包、Token 账本）
+│   └── plugin-host/   # 独立子进程技能执行器（超时熔断）与 MCP stdio JSON-RPC 2.0 客户端
 ├── apps/
-│   ├── cli/           # 无头命令行启动器（Phase 1–2 调试与服务器部署）
-│   └── desktop/       # Tauri v2 桌面端（Rust 胶水层 + 前端控制台）
-├── docs/              # 架构设计、迁移指南与性能基准
+│   ├── cli/           # 无头命令行入口（serve / migrate / search / kb-search / stickers / cost / bench / plugin-run）
+│   └── desktop/       # Tauri v2 桌面端（Rust IPC 后端 + 零打包 WebView2 控制台）
+├── .github/workflows/ # CI 自动化测试与 Windows Release 自动构建
+├── docs/              # 迁移指南与性能基准文档
 ├── LICENSE
 └── NOTICE
 ```
-
-## 本地构建准备
-
-* Rust 工具链（`rustup` / `cargo`，建议最新 Stable）
-* Windows 平台需预装 WebView2 Runtime（Windows 10/11 通常已自带）
-* OneBot v11 协议端（如 NapCat、Lagrange 或 LLOneBot）
 
 ## 维护者与致谢
 

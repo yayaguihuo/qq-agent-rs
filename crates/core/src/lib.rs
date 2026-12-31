@@ -1,5 +1,6 @@
 //! 核心对话引擎：串联 OneBot 收发、SQLite 记忆/知识库/角色簿上下文组装、大模型回复与 Token 账本。
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -12,8 +13,21 @@ use qq_agent_onebot::{run_forward_ws, ChatType, IncomingMessage, OutgoingMessage
 use qq_agent_storage::{Database, NewMessage, StorageError};
 use serde::Deserialize;
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
+
+pub type EngineLogBuffer = Arc<Mutex<VecDeque<String>>>;
+
+fn push_log(logs: &Option<EngineLogBuffer>, line: String) {
+    if let Some(buf) = logs {
+        if let Ok(mut guard) = buf.lock() {
+            if guard.len() >= 200 {
+                guard.pop_front();
+            }
+            guard.push_back(line);
+        }
+    }
+}
 
 pub const ENGINE_NAME: &str = "qq-agent-rs";
 
@@ -158,8 +172,22 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 启动主引擎：连上 OneBot v11，在 QQ 群和私聊中实时收发、组装记忆/知识库并记录 Token 账本。
+/// 启动主引擎（CLI 入口，监听 Ctrl+C 优雅退出）。
 pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
+    let (tx, rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = tx.send(());
+    });
+    run_engine_with_shutdown(cfg, rx, None).await
+}
+
+/// 启动主引擎（支持外部停止信号与内存日志环缓冲，供桌面控制台与无头服务共用）。
+pub async fn run_engine_with_shutdown(
+    cfg: AppConfig,
+    mut shutdown_rx: oneshot::Receiver<()>,
+    logs: Option<EngineLogBuffer>,
+) -> Result<(), CoreError> {
     let db = Arc::new(Mutex::new(Database::open(&cfg.storage.db_path)?));
 
     // 启动时滚动清理过期 AI 调用技术流水（严格不影响 messages 与 memories）
@@ -172,7 +200,9 @@ pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
             cfg.storage.max_session_rows,
         ) {
             Ok(pruned) if pruned > 0 => {
-                info!("已自动清理过期 AI 调用流水 {} 条（聊天记录与记忆完好）", pruned);
+                let line = format!("已自动清理过期 AI 调用流水 {pruned} 条（聊天记录与记忆完好）");
+                info!("{line}");
+                push_log(&logs, line);
             }
             Err(err) => warn!("清理过期调用流水失败: {err}"),
             _ => {}
@@ -193,19 +223,23 @@ pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
     let access_token = cfg.onebot.access_token.clone();
     let self_qq = cfg.onebot.self_qq;
 
-    tokio::spawn(async move {
+    let ws_handle = tokio::spawn(async move {
         run_forward_ws(ws_url, access_token, self_qq, incoming_tx, outgoing_rx).await;
     });
 
-    info!(
-        "qq-agent-rs 引擎已启动 (db={}, model={})，按 Ctrl+C 退出",
+    let start_line = format!(
+        "qq-agent-rs 引擎已启动 (db={}, model={})",
         cfg.storage.db_path, cfg.llm.model
     );
+    info!("{start_line}");
+    push_log(&logs, start_line);
 
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut shutdown_rx => {
                 info!("收到退出信号，正在停止引擎...");
+                push_log(&logs, "收到停止信号，引擎已停止".to_string());
+                ws_handle.abort();
                 break;
             }
             maybe_msg = incoming_rx.recv() => {
@@ -233,17 +267,21 @@ pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
                 }
 
                 if !should_reply(&cfg.bot, &msg) {
-                    info!(
-                        "[{}] 忽略消息 (at_me={}) {}: {}",
+                    let line = format!(
+                        "[{}] 忽略 (at_me={}) {}: {}",
                         msg.chat_id, msg.at_me, msg.sender_name, msg.text
                     );
+                    info!("{line}");
+                    push_log(&logs, line);
                     continue;
                 }
 
-                info!(
+                let trig_line = format!(
                     "[{}] 触发回复 (at_me={}) {}: {}",
                     msg.chat_id, msg.at_me, msg.sender_name, msg.text
                 );
+                info!("{trig_line}");
+                push_log(&logs, trig_line);
 
                 // 2. 异步调用大模型，避免阻塞其他群消息接收
                 let db_clone = Arc::clone(&db);
@@ -253,6 +291,7 @@ pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
                 let pricing_cfg = cfg.pricing.clone();
                 let model_name = cfg.llm.model.clone();
                 let out_tx = outgoing_tx.clone();
+                let logs_clone = logs.clone();
 
                 tokio::spawn(async move {
                     let started_at = now_ms();
@@ -288,7 +327,7 @@ pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
                         Ok(reply) => {
                             let ended_at = now_ms();
                             let bubbles = split_reply_bubbles(&reply.content, bot_cfg.max_reply_bubbles);
-                            info!(
+                            let reply_line = format!(
                                 "[{}] 回复 ({}t/{}t, {}气泡): {}",
                                 msg.chat_id,
                                 reply.usage.prompt_tokens,
@@ -296,6 +335,8 @@ pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
                                 bubbles.len(),
                                 reply.content
                             );
+                            info!("{reply_line}");
+                            push_log(&logs_clone, reply_line);
 
                             for (idx, bubble) in bubbles.iter().enumerate() {
                                 if idx > 0 {

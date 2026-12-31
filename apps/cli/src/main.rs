@@ -6,7 +6,8 @@ use clap::{Parser, Subcommand};
 use qq_agent_core::{run_engine, AppConfig};
 use qq_agent_migrator::migrate_data_v05;
 use qq_agent_modules::{history, kb, ledger, stickers};
-use qq_agent_storage::Database;
+use qq_agent_plugin_host::{run_subprocess_skill, SubprocessSpec};
+use qq_agent_storage::{Database, NewMessage};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -87,6 +88,26 @@ enum Commands {
         /// SQLite 数据库路径
         #[arg(long, default_value = "data/qq-agent-rs.db")]
         db: PathBuf,
+    },
+    /// 在隔离的子进程中运行外部技能（带超时熔断）
+    PluginRun {
+        /// 要执行的程序名或路径
+        program: String,
+        /// 传递给程序的参数
+        #[arg(trailing_var_arg = true)]
+        args: Vec<String>,
+        /// 可选标准输入内容
+        #[arg(long)]
+        stdin: Option<String>,
+        /// 超时毫秒数
+        #[arg(long, default_value_t = 10_000)]
+        timeout_ms: u64,
+    },
+    /// 生成脱敏模拟数据集并运行 FTS5 检索性能基准测试
+    Bench {
+        /// 生成的模拟消息条数
+        #[arg(long, default_value_t = 10_000)]
+        count: usize,
     },
     /// 打印当前构建、架构状态与数据库统计
     Status {
@@ -247,9 +268,78 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Commands::PluginRun {
+            program,
+            args,
+            stdin,
+            timeout_ms,
+        } => {
+            let mut spec = SubprocessSpec::new(program, args);
+            spec.stdin_payload = stdin;
+            spec.timeout_ms = timeout_ms;
+            let out = run_subprocess_skill(&spec).await?;
+            println!(
+                "插件执行完成 (exit={}, {} ms):",
+                out.exit_code, out.elapsed_ms
+            );
+            if !out.stdout.is_empty() {
+                println!("--- stdout ---\n{}", out.stdout);
+            }
+            if !out.stderr.is_empty() {
+                println!("--- stderr ---\n{}", out.stderr);
+            }
+        }
+        Commands::Bench { count } => {
+            let temp_db = std::env::temp_dir().join(format!(
+                "qq-agent-rs-bench-{}.db",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&temp_db);
+            let db = Database::open(&temp_db)?;
+            let t_insert = Instant::now();
+            db.connection().execute_batch("BEGIN TRANSACTION;")?;
+            for i in 0..count {
+                let content = if i % 50 == 0 {
+                    format!("stardew valley 星露谷农场第 {i} 天钓鱼收获记录")
+                } else {
+                    format!("群聊日常消息样本 #{i} rust sqlite wal fts5 benchmark")
+                };
+                let sid = format!("bench:{i}");
+                db.insert_message(&NewMessage {
+                    source_id: Some(&sid),
+                    chat_type: "group",
+                    chat_id: "group_demo",
+                    sender_id: "100001",
+                    sender_name: "DemoUser",
+                    content: &content,
+                    raw_segments_json: "[]",
+                    created_at: 1_700_000_000_000 + (i as i64) * 1000,
+                })?;
+            }
+            db.connection().execute_batch("COMMIT;")?;
+            let insert_ms = t_insert.elapsed().as_secs_f64() * 1000.0;
+
+            let t_fts = Instant::now();
+            let en_hits = history::search_history(&db, Some("group_demo"), "stardew", 20)?;
+            let fts_ms = t_fts.elapsed().as_secs_f64() * 1000.0;
+
+            let t_cjk = Instant::now();
+            let zh_hits = history::search_history(&db, Some("group_demo"), "星露谷", 20)?;
+            let cjk_ms = t_cjk.elapsed().as_secs_f64() * 1000.0;
+
+            drop(db);
+            let _ = std::fs::remove_file(&temp_db);
+            let _ = std::fs::remove_file(temp_db.with_extension("db-wal"));
+            let _ = std::fs::remove_file(temp_db.with_extension("db-shm"));
+
+            println!("脱敏基准测试完成（共 {count} 条模拟消息）：");
+            println!("  批量事务写入 + FTS5 建索引: {:.2} ms", insert_ms);
+            println!("  FTS5 英文关键词检索 (命中 {} 条): {:.2} ms", en_hits.len(), fts_ms);
+            println!("  中文子串检索 (命中 {} 条): {:.2} ms", zh_hits.len(), cjk_ms);
+        }
         Commands::Status { db: db_path } => {
             println!(
-                "qq-agent-rs v{} (Phase 2 原生核心模块与检索账本已就绪)",
+                "qq-agent-rs v{} (Phase 0–4 核心引擎、Tauri v2 桌面端与插件隔离已就绪)",
                 env!("CARGO_PKG_VERSION")
             );
             if db_path.is_file() {

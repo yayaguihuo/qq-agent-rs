@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>qq-agent-rs 控制台</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --bg-card: #111827;
+      --bg-elev: #1e293b;
+      --border: #263248;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-strong: #0284c7;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      overflow: hidden;
+      font-size: 14px;
+    }
+    aside {
+      width: 220px;
+      background: var(--bg-card);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 18px 12px;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 10px 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 8px;
+    }
+    .brand-dot {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #38bdf8, #2563eb);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      color: #fff;
+      font-size: 14px;
+    }
+    .brand h1 { font-size: 15px; font-weight: 600; }
+    .brand span { font-size: 11px; color: var(--muted); display: block; }
+    .nav-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13.5px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-btn:hover { background: var(--bg-elev); color: var(--text); }
+    .nav-btn.active { background: rgba(56, 189, 248, 0.16); color: var(--accent); font-weight: 600; }
+    .aside-foot {
+      margin-top: auto;
+      padding: 10px;
+      font-size: 11.5px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      line-height: 1.5;
+    }
+    main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 22px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .panel { display: none; flex-direction: column; gap: 16px; }
+    .panel.active { display: flex; }
+    .header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header-row h2 { font-size: 19px; font-weight: 600; }
+    .btn-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    button.btn {
+      background: var(--bg-elev);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      transition: 0.15s;
+    }
+    button.btn:hover { border-color: var(--accent); }
+    button.btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+    button.btn.primary:hover { background: #0369a1; }
+    button.btn.danger { background: rgba(239, 68, 68, 0.15); border-color: var(--err); color: #fca5a5; }
+    button.btn.danger:hover { background: rgba(239, 68, 68, 0.28); }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+    }
+    .pill.ok { color: #86efac; border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.12); }
+    .pill.stopped { color: var(--muted); }
+    .pill.err { color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.12); }
+    .grid-6 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+    .stat-label { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+    .stat-val { font-size: 22px; font-weight: 700; color: #f8fafc; }
+    .stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+    .meta-bar {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .meta-bar strong { color: var(--text); font-weight: 500; }
+    .log-box {
+      background: #060a14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      height: 240px;
+      overflow-y: auto;
+      font-family: "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #cbd5e1;
+    }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input[type="text"], input[type="number"], select, textarea {
+      background: #060a14;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+    .grow { flex: 1; min-width: 180px; }
+    textarea.code {
+      width: 100%;
+      min-height: 440px;
+      font-family: "Cascadia Mono", Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.55;
+      resize: vertical;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; background: rgba(30, 41, 59, 0.45); }
+    tr:hover td { background: rgba(30, 41, 59, 0.35); }
+    .tabs { display: flex; gap: 6px; }
+    .tab {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 12.5px;
+    }
+    .tab.active { border-color: var(--accent); color: var(--accent); background: rgba(56, 189, 248, 0.14); }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: #1e293b;
+      border: 1px solid var(--accent);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      display: none;
+      z-index: 99;
+      max-width: 420px;
+    }
+    .muted { color: var(--muted); font-size: 12.5px; }
+    .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <div class="brand-dot">W</div>
+      <div>
+        <h1>qq-agent-rs</h1>
+        <span>Tauri v2 · SQLite WAL</span>
+      </div>
+    </div>
+    <button class="nav-btn active" data-panel="dashboard">总览与引擎</button>
+    <button class="nav-btn" data-panel="search">全文检索中心</button>
+    <button class="nav-btn" data-panel="memory">记忆与角色簿</button>
+    <button class="nav-btn" data-panel="sessions">分页流水与账本</button>
+    <button class="nav-btn" data-panel="config">配置面板</button>
+    <button class="nav-btn" data-panel="migrate">无损数据迁移</button>
+    <div class="aside-foot">
+      Rust 原生核心 + WebView2<br />
+      记忆与流水严格隔离
+    </div>
+  </aside>
+
+  <main>
+    <!-- 1. 总览与引擎 -->
+    <section id="panel-dashboard" class="panel active">
+      <div class="header-row">
+        <h2>总览与引擎监控</h2>
+        <div class="btn-group">
+          <span id="engine-pill" class="pill stopped">已停止</span>
+          <button id="btn-start" class="btn primary">启动引擎</button>
+          <button id="btn-stop" class="btn danger">停止引擎</button>
+          <button id="btn-refresh" class="btn">刷新</button>
+        </div>
+      </div>
+
+      <div class="card meta-bar">
+        <div>模型：<strong id="meta-model">-</strong></div>
+        <div>OneBot WS：<strong id="meta-ws">-</strong></div>
+        <div>数据库：<strong id="meta-db" class="mono">-</strong> (<span id="meta-db-size">0 MB</span>)</div>
+      </div>
+
+      <div class="grid-6">
+        <div class="card"><div class="stat-label">聊天记录</div><div class="stat-val" id="stat-messages">0</div><div class="stat-sub">FTS5 全文索引</div></div>
+        <div class="card"><div class="stat-label">核心记忆</div><div class="stat-val" id="stat-memories">0</div><div class="stat-sub">长期/短期/标签</div></div>
+        <div class="card"><div class="stat-label">角色簿</div><div class="stat-val" id="stat-chars">0</div><div class="stat-sub">char_profiles</div></div>
+        <div class="card"><div class="stat-label">知识库分段</div><div class="stat-val" id="stat-kb">0</div><div class="stat-sub">哈希增量同步</div></div>
+        <div class="card"><div class="stat-label">统一表情包</div><div class="stat-val" id="stat-stickers">0</div><div class="stat-sub">stickers 索引</div></div>
+        <div class="card"><div class="stat-label">留存流水</div><div class="stat-val" id="stat-sessions">0</div><div class="stat-sub">7日估算 $<span id="stat-cost-7d">0.0000</span></div></div>
+      </div>
+
+      <div class="card">
+        <div class="header-row" style="margin-bottom: 10px;">
+          <strong style="font-size: 14px;">实时引擎日志</strong>
+          <span class="muted">最多保留最近 200 条</span>
+        </div>
+        <div id="log-box" class="log-box">等待启动引擎...</div>
+      </div>
+    </section>
+
+    <!-- 2. 全文检索中心 -->
+    <section id="panel-search" class="panel">
+      <div class="header-row">
+        <h2>FTS5 毫秒级检索中心</h2>
+        <div class="tabs">
+          <button class="tab active" data-search-tab="messages">聊天记录 (翻旧账)</button>
+          <button class="tab" data-search-tab="kb">知识库文档</button>
+          <button class="tab" data-search-tab="stickers">统一表情包</button>
+        </div>
+      </div>
+
+      <div class="card toolbar">
+        <input id="search-query" class="grow" type="text" placeholder="输入关键词（支持中文子串与英文分词）..." />
+        <input id="search-filter" type="text" placeholder="可选：群 chat_id 或知识库分类" style="width: 210px;" />
+        <button id="btn-do-search" class="btn primary">检索</button>
+        <span id="search-timing" class="pill stopped">就绪</span>
+      </div>
+
+      <div class="card" style="padding: 0; overflow: hidden;">
+        <table>
+          <thead id="search-thead"></thead>
+          <tbody id="search-tbody">
+            <tr><td class="muted" style="padding: 18px;">输入关键词并点击检索</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 3. 记忆与角色簿 -->
+    <section id="panel-memory" class="panel">
+      <div class="header-row">
+        <h2>记忆与角色簿管理</h2>
+        <div class="tabs">
+          <button class="tab active" data-mem-tab="memories">核心记忆 (memories)</button>
+          <button class="tab" data-mem-tab="chars">角色簿 (char_profiles)</button>
+        </div>
+      </div>
+
+      <div class="card toolbar">
+        <input id="mem-keyword" class="grow" type="text" placeholder="按内容、QQ、群标识或角色名筛选..." />
+        <button id="btn-mem-search" class="btn primary">筛选</button>
+        <button id="btn-mem-prev" class="btn">上一页</button>
+        <span id="mem-page-info" class="muted">第 1 页</span>
+        <button id="btn-mem-next" class="btn">下一页</button>
+      </div>
+
+      <div id="add-memory-card" class="card toolbar">
+        <input id="new-mem-scope" type="text" placeholder="scope (如 group:123456)" style="width: 170px;" />
+        <input id="new-mem-target" type="text" placeholder="target_id (QQ号)" style="width: 140px;" />
+        <input id="new-mem-kind" type="text" value="long:fact" style="width: 110px;" />
+        <input id="new-mem-content" class="grow" type="text" placeholder="手动新增一条核心记忆..." />
+        <button id="btn-add-memory" class="btn primary">添加记忆</button>
+      </div>
+
+      <div class="card" style="padding: 0; overflow: hidden;">
+        <table>
+          <thead id="mem-thead"></thead>
+          <tbody id="mem-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 4. 分页流水与账本 -->
+    <section id="panel-sessions" class="panel">
+      <div class="header-row">
+        <h2>分页调用流水与费用账本</h2>
+        <div class="btn-group">
+          <button id="btn-prune-sessions" class="btn danger">清理过期流水 (保留14天/500条)</button>
+          <button id="btn-sess-prev" class="btn">上一页</button>
+          <span id="sess-page-info" class="muted">第 1 页</span>
+          <button id="btn-sess-next" class="btn">下一页</button>
+        </div>
+      </div>
+
+      <div class="card meta-bar" id="ledger-summary-bar">
+        <div>累计调用：<strong id="led-calls">0</strong></div>
+        <div>输入 Token：<strong id="led-in">0</strong></div>
+        <div>输出 Token：<strong id="led-out">0</strong></div>
+        <div>估算总费用：<strong>$<span id="led-cost">0.000000</span></strong></div>
+        <div class="muted">（仅分页加载 20 条/页，清理流水绝不影响聊天记录与记忆）</div>
+      </div>
+
+      <div class="card" style="padding: 0; overflow: hidden;">
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>状态</th>
+              <th>会话</th>
+              <th>模型</th>
+              <th>Token (入/出)</th>
+              <th>估算费用</th>
+              <th>耗时</th>
+            </tr>
+          </thead>
+          <tbody id="sess-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 5. 配置面板 -->
+    <section id="panel-config" class="panel">
+      <div class="header-row">
+        <h2>本地配置面板 (config.local.toml)</h2>
+        <div class="btn-group">
+          <button id="btn-reload-cfg" class="btn">重新读取</button>
+          <button id="btn-save-cfg" class="btn primary">校验并保存</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="muted" style="margin-bottom: 10px;">
+          路径：<span id="cfg-path" class="mono">-</span>（保存前会自动校验 TOML 语法；修改后请重启引擎生效）
+        </div>
+        <textarea id="cfg-editor" class="code" spellcheck="false"></textarea>
+      </div>
+    </section>
+
+    <!-- 6. 无损数据迁移 -->
+    <section id="panel-migrate" class="panel">
+      <div class="header-row">
+        <h2>原版 data-v05 只读无损迁移</h2>
+      </div>
+      <div class="card">
+        <p class="muted" style="margin-bottom: 12px; line-height: 1.6;">
+          严格只读原版目录，绝不修改或删除原版任何文件；重复执行自动跳过已导入消息、记忆与未变更知识库文档。
+        </p>
+        <div class="toolbar">
+          <input id="migrate-path" class="grow" type="text" placeholder="输入原版 data-v05 目录路径，例如 D:\agent\QQ Agent\data-v05" />
+          <button id="btn-run-migrate" class="btn primary">开始只读迁移</button>
+        </div>
+        <pre id="migrate-output" class="log-box" style="margin-top: 14px; height: 180px;">等待执行迁移...</pre>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const invoke = window.__TAURI__?.core?.invoke;
+
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.borderColor = isError ? '#ef4444' : '#38bdf8';
+      el.style.display = 'block';
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => { el.style.display = 'none'; }, 3500);
+    }
+
+    function esc(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function fmtTime(ms) {
+      if (!ms) return '-';
+      const d = new Date(ms);
+      return isNaN(d.getTime()) ? String(ms) : d.toLocaleString('zh-CN');
+    }
+
+    // 导航切换
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        const id = btn.dataset.panel;
+        document.getElementById('panel-' + id).classList.add('active');
+        if (id === 'dashboard') refreshDashboard();
+        if (id === 'memory') loadMemoryTab();
+        if (id === 'sessions') loadSessions();
+        if (id === 'config') loadConfig();
+      });
+    });
+
+    // 1. Dashboard
+    let engineRunning = false;
+    async function refreshDashboard() {
+      if (!invoke) return;
+      try {
+        const d = await invoke('get_dashboard');
+        engineRunning = d.engine_running;
+        const pill = document.getElementById('engine-pill');
+        pill.textContent = d.engine_running ? '运行中' : '已停止';
+        pill.className = 'pill ' + (d.engine_running ? 'ok' : 'stopped');
+        document.getElementById('meta-model').textContent = d.model;
+        document.getElementById('meta-ws').textContent = d.ws_url;
+        document.getElementById('meta-db').textContent = d.db_path;
+        document.getElementById('meta-db-size').textContent = (d.db_size_bytes / 1048576).toFixed(2) + ' MB';
+
+        document.getElementById('stat-messages').textContent = d.stats.messages.toLocaleString();
+        document.getElementById('stat-memories').textContent = d.stats.memories.toLocaleString();
+        document.getElementById('stat-chars').textContent = d.stats.char_profiles.toLocaleString();
+        document.getElementById('stat-kb').textContent = d.stats.kb_docs.toLocaleString();
+        document.getElementById('stat-stickers').textContent = d.stats.stickers.toLocaleString();
+        document.getElementById('stat-sessions').textContent = d.stats.sessions.toLocaleString();
+        document.getElementById('stat-cost-7d').textContent = d.ledger_7d.total_cost.toFixed(4);
+
+        document.getElementById('led-calls').textContent = `${d.ledger_all.total_calls} (成功 ${d.ledger_all.ok_calls} / 失败 ${d.ledger_all.error_calls})`;
+        document.getElementById('led-in').textContent = d.ledger_all.prompt_tokens.toLocaleString();
+        document.getElementById('led-out').textContent = d.ledger_all.completion_tokens.toLocaleString();
+        document.getElementById('led-cost').textContent = d.ledger_all.total_cost.toFixed(6);
+
+        renderLogs(d.logs);
+      } catch (e) {
+        showToast('刷新状态失败: ' + e, true);
+      }
+    }
+
+    function renderLogs(logs) {
+      const box = document.getElementById('log-box');
+      if (!logs || logs.length === 0) {
+        box.textContent = engineRunning ? '引擎运行中，等待 QQ 消息...' : '等待启动引擎...';
+      } else {
+        box.textContent = logs.join('\n');
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
+    document.getElementById('btn-start').addEventListener('click', async () => {
+      try {
+        const msg = await invoke('start_engine');
+        showToast(msg);
+        await refreshDashboard();
+      } catch (e) { showToast('启动失败: ' + e, true); }
+    });
+
+    document.getElementById('btn-stop').addEventListener('click', async () => {
+      try {
+        const msg = await invoke('stop_engine');
+        showToast(msg);
+        await refreshDashboard();
+      } catch (e) { showToast('停止失败: ' + e, true); }
+    });
+
+    document.getElementById('btn-refresh').addEventListener('click', refreshDashboard);
+
+    setInterval(async () => {
+      if (engineRunning && invoke) {
+        try {
+          const logs = await invoke('get_logs');
+          renderLogs(logs);
+        } catch {}
+      }
+    }, 2000);
+
+    // 2. Search
+    let searchTab = 'messages';
+    document.querySelectorAll('[data-search-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-search-tab]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        searchTab = btn.dataset.searchTab;
+      });
+    });
+
+    async function doSearch() {
+      const q = document.getElementById('search-query').value.trim();
+      const filter = document.getElementById('search-filter').value.trim();
+      const thead = document.getElementById('search-thead');
+      const tbody = document.getElementById('search-tbody');
+      const badge = document.getElementById('search-timing');
+      try {
+        if (searchTab === 'messages') {
+          const res = await invoke('search_messages_cmd', { query: q, chatId: filter || null, limit: 30 });
+          badge.textContent = `命中 ${res.items.length} 条 · ${res.elapsed_ms.toFixed(2)} ms`;
+          badge.className = 'pill ok';
+          thead.innerHTML = '<tr><th>时间</th><th>会话</th><th>发送者</th><th>内容</th></tr>';
+          tbody.innerHTML = res.items.length
+            ? res.items.map(r => `<tr><td class="mono">${esc(fmtTime(r.created_at))}</td><td class="mono">${esc(r.chat_id)}</td><td>${esc(r.sender_name)}</td><td>${esc(r.content)}</td></tr>`).join('')
+            : '<tr><td colspan="4" class="muted" style="padding:16px;">未找到匹配记录</td></tr>';
+        } else if (searchTab === 'kb') {
+          const res = await invoke('search_kb_cmd', { query: q, category: filter || null, limit: 15 });
+          badge.textContent = `命中 ${res.items.length} 段 · ${res.elapsed_ms.toFixed(2)} ms`;
+          badge.className = 'pill ok';
+          thead.innerHTML = '<tr><th>分类</th><th>标题</th><th>分段内容</th></tr>';
+          tbody.innerHTML = res.items.length
+            ? res.items.map(r => `<tr><td>${esc(r.category)}</td><td>${esc(r.title)} #${r.chunk_index}</td><td>${esc(r.chunk_text.slice(0, 260))}</td></tr>`).join('')
+            : '<tr><td colspan="3" class="muted" style="padding:16px;">未找到匹配知识库分段</td></tr>';
+        } else {
+          const res = await invoke('search_stickers_cmd', { query: q, limit: 30 });
+          badge.textContent = `命中 ${res.items.length} 个 · ${res.elapsed_ms.toFixed(2)} ms`;
+          badge.className = 'pill ok';
+          thead.innerHTML = '<tr><th>ID</th><th>标签</th><th>路径 / URL</th></tr>';
+          tbody.innerHTML = res.items.length
+            ? res.items.map(r => `<tr><td>#${r.id}</td><td>${esc(r.tags)}</td><td class="mono">${esc(r.file_path)}</td></tr>`).join('')
+            : '<tr><td colspan="3" class="muted" style="padding:16px;">未找到匹配表情包</td></tr>';
+        }
+      } catch (e) { showToast('检索失败: ' + e, true); }
+    }
+
+    document.getElementById('btn-do-search').addEventListener('click', doSearch);
+    document.getElementById('search-query').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+
+    // 3. Memory & Char Book
+    let memTab = 'memories';
+    let memPage = 0;
+    const MEM_PAGE_SIZE = 20;
+
+    document.querySelectorAll('[data-mem-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-mem-tab]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        memTab = btn.dataset.memTab;
+        memPage = 0;
+        document.getElementById('add-memory-card').style.display = memTab === 'memories' ? 'flex' : 'none';
+        loadMemoryTab();
+      });
+    });
+
+    async function loadMemoryTab() {
+      const kw = document.getElementById('mem-keyword').value.trim();
+      const thead = document.getElementById('mem-thead');
+      const tbody = document.getElementById('mem-tbody');
+      document.getElementById('mem-page-info').textContent = `第 ${memPage + 1} 页`;
+      try {
+        if (memTab === 'memories') {
+          const rows = await invoke('list_memories_cmd', { keyword: kw, limit: MEM_PAGE_SIZE, offset: memPage * MEM_PAGE_SIZE });
+          thead.innerHTML = '<tr><th>Scope</th><th>成员</th><th>类型</th><th>内容</th><th>权重</th><th>操作</th></tr>';
+          tbody.innerHTML = rows.length
+            ? rows.map(r => `<tr>
+                <td class="mono">${esc(r.scope)}</td>
+                <td class="mono">${esc(r.target_id)}</td>
+                <td>${esc(r.kind)}</td>
+                <td>${esc(r.content)}</td>
+                <td>${r.weight.toFixed(1)}</td>
+                <td><button class="btn danger" style="padding:3px 8px;font-size:11.5px;" onclick="delMem(${r.id})">删除</button></td>
+              </tr>`).join('')
+            : '<tr><td colspan="6" class="muted" style="padding:16px;">无更多记录</td></tr>';
+        } else {
+          const rows = await invoke('list_char_profiles_cmd', { keyword: kw, limit: MEM_PAGE_SIZE, offset: memPage * MEM_PAGE_SIZE });
+          thead.innerHTML = '<tr><th>名称</th><th>Entity ID</th><th>资料 JSON</th></tr>';
+          tbody.innerHTML = rows.length
+            ? rows.map(r => `<tr><td>${esc(r.display_name)}</td><td class="mono">${esc(r.entity_id)}</td><td class="mono">${esc(r.profile_json)}</td></tr>`).join('')
+            : '<tr><td colspan="3" class="muted" style="padding:16px;">无更多角色簿记录</td></tr>';
+        }
+      } catch (e) { showToast('加载失败: ' + e, true); }
+    }
+
+    window.delMem = async function(id) {
+      if (!confirm('确认删除这条记忆吗？')) return;
+      try {
+        await invoke('delete_memory_cmd', { id });
+        showToast('已删除记忆 #' + id);
+        loadMemoryTab();
+      } catch (e) { showToast('删除失败: ' + e, true); }
+    };
+
+    document.getElementById('btn-add-memory').addEventListener('click', async () => {
+      try {
+        await invoke('add_memory_cmd', {
+          scope: document.getElementById('new-mem-scope').value.trim() || 'global',
+          targetId: document.getElementById('new-mem-target').value.trim(),
+          kind: document.getElementById('new-mem-kind').value.trim() || 'long:fact',
+          content: document.getElementById('new-mem-content').value.trim(),
+          weight: 1.5
+        });
+        document.getElementById('new-mem-content').value = '';
+        showToast('记忆已添加');
+        loadMemoryTab();
+      } catch (e) { showToast('添加失败: ' + e, true); }
+    });
+
+    document.getElementById('btn-mem-search').addEventListener('click', () => { memPage = 0; loadMemoryTab(); });
+    document.getElementById('btn-mem-prev').addEventListener('click', () => { if (memPage > 0) { memPage--; loadMemoryTab(); } });
+    document.getElementById('btn-mem-next').addEventListener('click', () => { memPage++; loadMemoryTab(); });
+
+    // 4. Paginated Sessions
+    let sessPage = 0;
+    const SESS_PAGE_SIZE = 20;
+
+    async function loadSessions() {
+      document.getElementById('sess-page-info').textContent = `第 ${sessPage + 1} 页`;
+      try {
+        await refreshDashboard();
+        const rows = await invoke('list_sessions_cmd', { limit: SESS_PAGE_SIZE, offset: sessPage * SESS_PAGE_SIZE });
+        const tbody = document.getElementById('sess-tbody');
+        tbody.innerHTML = rows.length
+          ? rows.map(r => {
+              const dur = r.ended_at ? `${Math.max(0, r.ended_at - r.started_at)} ms` : '-';
+              const cls = r.status === 'ok' ? 'ok' : 'err';
+              return `<tr>
+                <td class="mono">${esc(fmtTime(r.started_at))}</td>
+                <td><span class="pill ${cls}">${esc(r.status)}</span></td>
+                <td class="mono">${esc(r.chat_id)}</td>
+                <td class="mono">${esc(r.model)}</td>
+                <td class="mono">${r.prompt_tokens} / ${r.completion_tokens}</td>
+                <td class="mono">$${r.cost.toFixed(6)}</td>
+                <td class="mono">${dur}</td>
+              </tr>`;
+            }).join('')
+          : '<tr><td colspan="7" class="muted" style="padding:16px;">暂无调用流水</td></tr>';
+      } catch (e) { showToast('读取流水失败: ' + e, true); }
+    }
+
+    document.getElementById('btn-sess-prev').addEventListener('click', () => { if (sessPage > 0) { sessPage--; loadSessions(); } });
+    document.getElementById('btn-sess-next').addEventListener('click', () => { sessPage++; loadSessions(); });
+    document.getElementById('btn-prune-sessions').addEventListener('click', async () => {
+      try {
+        const n = await invoke('prune_sessions_cmd', { retainDays: 14, maxRows: 500 });
+        showToast(`已清理过期流水 ${n} 条（记忆与聊天记录未受影响）`);
+        loadSessions();
+      } catch (e) { showToast('清理失败: ' + e, true); }
+    });
+
+    // 5. Config
+    async function loadConfig() {
+      try {
+        const res = await invoke('load_config_text');
+        document.getElementById('cfg-path').textContent = res.path + (res.exists ? '' : '（尚未创建，已载入模板）');
+        document.getElementById('cfg-editor').value = res.content;
+      } catch (e) { showToast('读取配置失败: ' + e, true); }
+    }
+
+    document.getElementById('btn-reload-cfg').addEventListener('click', loadConfig);
+    document.getElementById('btn-save-cfg').addEventListener('click', async () => {
+      try {
+        const msg = await invoke('save_config_text', { content: document.getElementById('cfg-editor').value });
+        showToast(msg);
+      } catch (e) { showToast(String(e), true); }
+    });
+
+    // 6. Migrate
+    document.getElementById('btn-run-migrate').addEventListener('click', async () => {
+      const fromDir = document.getElementById('migrate-path').value.trim();
+      if (!fromDir) return showToast('请输入源目录路径', true);
+      const out = document.getElementById('migrate-output');
+      out.textContent = '正在只读扫描并导入，请稍候...';
+      try {
+        const r = await invoke('run_migration_cmd', { fromDir });
+        out.textContent = [
+          `只读迁移完成 (${r.elapsed_secs.toFixed(2)}s)`,
+          `  聊天文件: ${r.message_files} 个 | 消息新增: ${r.messages_inserted} 条 (跳过重复: ${r.messages_skipped})`,
+          `  记忆新增: ${r.memories_inserted} 条 (跳过重复: ${r.memories_skipped})`,
+          `  角色簿条目: ${r.char_profiles_upserted} 条`,
+          `  知识库更新: ${r.kb_files_updated} 篇 (${r.kb_chunks_written} 分段) | 未变更跳过: ${r.kb_files_skipped} 篇`,
+          `  统一表情包: ${r.stickers_upserted} 个`
+        ].join('\n');
+        showToast('只读迁移完成');
+        refreshDashboard();
+      } catch (e) {
+        out.textContent = '迁移失败: ' + e;
+        showToast('迁移失败: ' + e, true);
+      }
+    });
+
+    // 启动初始化
+    refreshDashboard();
+  </script>
+</body>
+</html>

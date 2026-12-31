@@ -9,6 +9,17 @@ members = [
     "crates/core",
     "crates/plugin-host",
     "apps/cli",
+    "apps/desktop/src-tauri",
+]
+default-members = [
+    "crates/storage",
+    "crates/migrator",
+    "crates/onebot",
+    "crates/llm",
+    "crates/modules",
+    "crates/core",
+    "crates/plugin-host",
+    "apps/cli",
 ]
 
 [workspace.package]
@@ -24,7 +35,7 @@ toml = "0.8"
 thiserror = "2"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "process", "io-util"] }
 tokio-tungstenite = "0.24"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -35,4 +46,5 @@ qq-agent-migrator = { path = "crates/migrator" }
 qq-agent-onebot = { path = "crates/onebot" }
 qq-agent-llm = { path = "crates/llm" }
 qq-agent-modules = { path = "crates/modules" }
+qq-agent-plugin-host = { path = "crates/plugin-host" }
 qq-agent-core = { path = "crates/core" }

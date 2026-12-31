@@ -2,6 +2,7 @@ use std::path::Path;
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use serde::Serialize;
 use thiserror::Error;
 
 pub const SCHEMA_SQL: &str = include_str!("schema.sql");
@@ -30,7 +31,7 @@ pub struct NewMessage<'a> {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MessageRow {
     pub id: i64,
     pub chat_type: String,
@@ -41,7 +42,7 @@ pub struct MessageRow {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MemoryRow {
     pub id: i64,
     pub scope: String,
@@ -52,7 +53,7 @@ pub struct MemoryRow {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CharProfileRow {
     pub id: i64,
     pub entity_id: String,
@@ -73,7 +74,7 @@ pub struct NewKbChunk<'a> {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KbDocRow {
     pub id: i64,
     pub category: String,
@@ -94,7 +95,7 @@ pub struct NewSticker<'a> {
     pub last_used_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StickerRow {
     pub id: i64,
     pub sha256: String,
@@ -118,7 +119,21 @@ pub struct NewSession<'a> {
     pub trace_json: &'a str,
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionRow {
+    pub id: String,
+    pub chat_id: String,
+    pub status: String,
+    pub model: String,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub cost: f64,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub trace_json: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct LedgerSummary {
     pub total_calls: i64,
     pub ok_calls: i64,
@@ -128,7 +143,7 @@ pub struct LedgerSummary {
     pub total_cost: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModelUsageRow {
     pub model: String,
     pub calls: i64,
@@ -137,7 +152,7 @@ pub struct ModelUsageRow {
     pub total_cost: f64,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct TableStats {
     pub messages: i64,
     pub memories: i64,
@@ -761,6 +776,135 @@ impl Database {
             }
         };
         Ok(rows)
+    }
+
+    // ─────────────────────── 桌面端分页浏览与管理 ───────────────────────
+
+    pub fn list_memories_paged(
+        &self,
+        keyword: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<MemoryRow>, StorageError> {
+        let trimmed = keyword.trim();
+        let rows = if trimmed.is_empty() {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, scope, target_id, kind, content, weight, updated_at
+                 FROM memories
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT ?1 OFFSET ?2",
+            )?;
+            let collected = stmt
+                .query_map(params![limit as i64, offset as i64], map_memory_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            collected
+        } else {
+            let pat = format!("%{trimmed}%");
+            let mut stmt = self.conn.prepare(
+                "SELECT id, scope, target_id, kind, content, weight, updated_at
+                 FROM memories
+                 WHERE content LIKE ?1 OR target_id LIKE ?1 OR kind LIKE ?1 OR scope LIKE ?1
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT ?2 OFFSET ?3",
+            )?;
+            let collected = stmt
+                .query_map(params![pat, limit as i64, offset as i64], map_memory_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            collected
+        };
+        Ok(rows)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_memory(
+        &self,
+        source_id: Option<&str>,
+        scope: &str,
+        target_id: &str,
+        kind: &str,
+        content: &str,
+        weight: f64,
+        updated_at: i64,
+    ) -> Result<bool, StorageError> {
+        let changed = self.conn.execute(
+            "INSERT OR IGNORE INTO memories (source_id, scope, target_id, kind, content, weight, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![source_id, scope, target_id, kind, content, weight, updated_at],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_memory(&self, id: i64) -> Result<bool, StorageError> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM memories WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn list_char_profiles_paged(
+        &self,
+        keyword: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<CharProfileRow>, StorageError> {
+        let trimmed = keyword.trim();
+        let rows = if trimmed.is_empty() {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, entity_id, display_name, aliases_json, profile_json, updated_at
+                 FROM char_profiles
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT ?1 OFFSET ?2",
+            )?;
+            let collected = stmt
+                .query_map(params![limit as i64, offset as i64], map_char_profile_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            collected
+        } else {
+            let pat = format!("%{trimmed}%");
+            let mut stmt = self.conn.prepare(
+                "SELECT id, entity_id, display_name, aliases_json, profile_json, updated_at
+                 FROM char_profiles
+                 WHERE display_name LIKE ?1 OR aliases_json LIKE ?1 OR profile_json LIKE ?1
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT ?2 OFFSET ?3",
+            )?;
+            let collected = stmt
+                .query_map(params![pat, limit as i64, offset as i64], map_char_profile_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            collected
+        };
+        Ok(rows)
+    }
+
+    /// 分页读取 AI 调用流水，绝不全量加载进内存。
+    pub fn list_sessions_paged(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<SessionRow>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chat_id, status, model, prompt_tokens, completion_tokens, cost, started_at, ended_at, trace_json
+             FROM sessions
+             ORDER BY started_at DESC, rowid DESC
+             LIMIT ?1 OFFSET ?2",
+        )?;
+        let collected = stmt
+            .query_map(params![limit as i64, offset as i64], |row| {
+                Ok(SessionRow {
+                    id: row.get(0)?,
+                    chat_id: row.get(1)?,
+                    status: row.get(2)?,
+                    model: row.get(3)?,
+                    prompt_tokens: row.get(4)?,
+                    completion_tokens: row.get(5)?,
+                    cost: row.get(6)?,
+                    started_at: row.get(7)?,
+                    ended_at: row.get(8)?,
+                    trace_json: row.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(collected)
     }
 }
 

@@ -2,34 +2,33 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: [ main ]
   pull_request:
-    branches: ["main"]
+    branches: [ main ]
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check-and-test:
-    name: Build & Test (${{ matrix.os }})
+  test-headless:
+    name: Test Core & CLI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
-
+        os: [ windows-latest, ubuntu-latest ]
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust stable toolchain
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+      - name: Run default workspace tests
+        run: cargo test
 
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check workspace
-        run: cargo check --workspace --all-targets
-
-      - name: Run unit tests
-        run: cargo test --workspace
+  check-desktop-windows:
+    name: Check Tauri v2 Desktop (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Check desktop crate
+        run: cargo check -p qq-agent-desktop

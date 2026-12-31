@@ -1,0 +1,8 @@
+{
+  "identifier": "default",
+  "description": "Default capability for qq-agent-rs desktop console",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

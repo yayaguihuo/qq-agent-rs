@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Build Windows Release Bundle
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run core tests
+        run: cargo test
+      - name: Build CLI and Tauri v2 Desktop (Release)
+        run: cargo build --release -p qq-agent-cli -p qq-agent-desktop
+      - name: Package release archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-pkg | Out-Null
+          Copy-Item target\release\qq-agent-cli.exe dist-pkg\
+          Copy-Item target\release\qq-agent-desktop.exe dist-pkg\
+          Copy-Item config.example.toml dist-pkg\
+          Copy-Item README.md dist-pkg\
+          Copy-Item LICENSE dist-pkg\
+          Copy-Item NOTICE dist-pkg\
+          Compress-Archive -Path dist-pkg\* -DestinationPath qq-agent-rs-windows-x86_64.zip -Force
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: qq-agent-rs-windows-x86_64.zip
+          generate_release_notes: true
