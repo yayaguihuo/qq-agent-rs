@@ -1,0 +1,47 @@
+# NOTICE
+
+本项目（`qq-agent-rs`）是基于 Rust + Tauri v2 + SQLite 构建的 QQ AI 助手桌面客户端，属于**独立社区重写项目**，**非官方版本**，未获得上游原作者的授权、认可或背书。
+
+## 上游致谢与归属
+
+本项目的协议兼容目标、核心概念与部分数据导入规范参考自以下开源项目（均采用 MIT License）：
+
+1. **QQ Agent（原项目）**
+
+   * 作者：Kondius（https://github.com/K0nd1us）
+
+   * 仓库：https://github.com/K0nd1us/QQ-agent
+
+   * 许可：MIT License
+
+2. **qq-agent-dfy（参考改版）**
+
+   * 维护者：LancelotBruce（https://github.com/LancelotBruce）
+
+   * 仓库：https://github.com/LancelotBruce/qq-agent-dfy
+
+   * 许可：MIT License
+
+`qq-agent-rs` 的 Rust 引擎、SQLite 存储层、Tauri 桌面壳与迁移工具由本项目维护者（`yayaguihuo`，https://github.com/yayaguihuo）独立编写，同样以 **MIT License** 开源发布。任何涉及上游概念、界面结构或兼容规范的原始著作权均归各自原作者所有。
+
+## 隐私与不含内容声明
+
+本仓库**不包含且绝不分发**以下任何内容：
+
+* 任何个人 QQ 账号、群号、API Key、Access Token、Cookie 或登录凭据；
+
+* 任何真实聊天记录（`messages`）、记忆库（`memory-plus` / `char-book`）、知识库、表情包素材或运行日志；
+
+* 第三方 OneBot 协议端程序（如 NapCat、Lagrange、LLOneBot、SnowLuma 等）及其配置文件。
+
+第三方协议端与大模型服务均受各自服务条款与隐私政策约束。
+
+## 使用范围与免责声明
+
+本项目仅供**个人学习、技术研究与技术交流**使用。禁止用于商业代挂、批量操控账号、群发骚扰、数据爬取倒卖或任何违反平台服务条款与当地法律法规的用途。
+
+软件按“现状”（AS IS）提供，不附带任何明示或默示担保。因使用、修改或分发本项目产生的全部后果（包括但不限于账号风控、冻结、封禁、API 费用超支或数据丢失），均由使用者自行承担。
+
+## 二次分发要求
+
+二次修改或再分发时，请保留本仓库的 `LICENSE` 与本 `NOTICE` 文件，并在对外说明中注明非官方社区版本，不得移除上游原作者版权声明。若上游原作者对本仓库的兼容实现或引用内容提出异议，维护者将第一时间配合调整或下架。

@@ -1,0 +1,109 @@
+# ============================================================================
+# qq-agent-rs .gitignore — 构建产物与隐私数据强制防泄露配置
+# ============================================================================
+
+# --- 1. 隐私与本地配置（绝对禁止提交）---
+.env
+.env.*
+!.env.example
+
+config.json
+config.toml
+config.yaml
+config.yml
+config.local.*
+!config.example.json
+!config.example.toml
+
+account.json
+accounts.json
+accounts/
+secrets/
+protocol-secrets/
+kugou-login.json
+kugou-qr/
+netease-qr/
+*.key
+*.pem
+*.p12
+*.pfx
+*cookie*
+*secret*
+*token*.json
+
+# --- 2. 本地运行数据、SQLite 数据库与迁移备份（绝对禁止提交）---
+data/
+data-v05/
+backup*/
+_backup*/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# 原版兼容目录防护（防止误把本地记忆/聊天记录拖进仓库）
+sessions/
+messages/
+memory/
+memory-plus/
+long-memory/
+memory-archive/
+char-book/
+knowledge-base/
+relations/
+archive-isolation/
+extension-cache/
+sticker-images/
+sticker-memory/
+sticker-vault/
+whale-memes/
+session-index-cache.json
+stickers.json
+hot-trends.json
+member-aliases.json
+
+# --- 3. 日志、锁文件与历史备份 ---
+logs/
+*.log
+*.pid
+*.lock
+*.lock.dead-*
+*.bak
+*.bak-*
+*.tmp
+*.temp
+
+# --- 4. Rust / Cargo 构建产物 ---
+# 注：应用类项目建议保留根目录 Cargo.lock 以保证构建可复现
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+*.dSYM/
+
+# --- 5. Tauri v2 & 前端构建产物 ---
+node_modules/
+dist/
+build/
+.vite/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
+*.msi
+*.exe
+*.nsis
+*.AppImage
+*.dmg
+
+# --- 6. 操作系统与编辑器临时文件 ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
