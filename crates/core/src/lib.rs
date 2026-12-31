@@ -1,11 +1,13 @@
-//! 核心对话引擎：串联 OneBot 收发、SQLite 记忆/上下文读取与大模型回复。
+//! 核心对话引擎：串联 OneBot 收发、SQLite 记忆/知识库/角色簿上下文组装、大模型回复与 Token 账本。
 
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qq_agent_llm::{ChatMessage, LlmClient, LlmConfig, LlmError};
+use qq_agent_llm::{LlmClient, LlmConfig, LlmError};
+use qq_agent_modules::context::{assemble_prompt, split_reply_bubbles, ContextInput};
+use qq_agent_modules::ledger::{prune_old_sessions, record_session, ModelPricing};
 use qq_agent_onebot::{run_forward_ws, ChatType, IncomingMessage, OutgoingMessage};
 use qq_agent_storage::{Database, NewMessage, StorageError};
 use serde::Deserialize;
@@ -33,11 +35,17 @@ pub struct AppConfig {
     pub onebot: OneBotConfig,
     pub llm: LlmSectionConfig,
     pub bot: BotConfig,
+    #[serde(default)]
+    pub pricing: ModelPricing,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct StorageConfig {
     pub db_path: String,
+    #[serde(default = "default_retain_session_days")]
+    pub retain_session_days: u64,
+    #[serde(default = "default_max_session_rows")]
+    pub max_session_rows: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -64,13 +72,29 @@ pub struct BotConfig {
     #[serde(default)]
     pub allow_groups: Vec<i64>,
     #[serde(default)]
+    pub owner_qq: i64,
+    #[serde(default)]
     pub reply_all_group_messages: bool,
+    #[serde(default)]
+    pub trigger_keywords: Vec<String>,
     #[serde(default = "default_recent_context_limit")]
     pub recent_context_limit: usize,
     #[serde(default = "default_memory_limit")]
     pub memory_limit: usize,
+    #[serde(default = "default_kb_context_limit")]
+    pub kb_context_limit: usize,
+    #[serde(default = "default_max_reply_bubbles")]
+    pub max_reply_bubbles: usize,
     #[serde(default = "default_system_prompt")]
     pub system_prompt: String,
+}
+
+fn default_retain_session_days() -> u64 {
+    14
+}
+
+fn default_max_session_rows() -> usize {
+    500
 }
 
 fn default_timeout_secs() -> u64 {
@@ -85,6 +109,14 @@ fn default_memory_limit() -> usize {
     20
 }
 
+fn default_kb_context_limit() -> usize {
+    2
+}
+
+fn default_max_reply_bubbles() -> usize {
+    3
+}
+
 fn default_system_prompt() -> String {
     "你是一个自然、友善、简洁的 QQ 聊天助手。".to_string()
 }
@@ -97,6 +129,16 @@ impl AppConfig {
     }
 }
 
+fn matches_trigger_keyword(cfg: &BotConfig, text: &str) -> bool {
+    if cfg.trigger_keywords.is_empty() {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    cfg.trigger_keywords
+        .iter()
+        .any(|kw| !kw.trim().is_empty() && lower.contains(&kw.trim().to_lowercase()))
+}
+
 fn should_reply(cfg: &BotConfig, msg: &IncomingMessage) -> bool {
     match msg.chat_type {
         ChatType::Private => true,
@@ -104,7 +146,7 @@ fn should_reply(cfg: &BotConfig, msg: &IncomingMessage) -> bool {
             if !cfg.allow_groups.is_empty() && !cfg.allow_groups.contains(&msg.target_id) {
                 return false;
             }
-            cfg.reply_all_group_messages || msg.at_me
+            cfg.reply_all_group_messages || msg.at_me || matches_trigger_keyword(cfg, &msg.text)
         }
     }
 }
@@ -116,61 +158,27 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn build_prompt_messages(
-    db: &Database,
-    cfg: &BotConfig,
-    msg: &IncomingMessage,
-) -> Result<Vec<ChatMessage>, StorageError> {
-    let mut system_parts = vec![cfg.system_prompt.clone()];
-
-    // 注入该会话下与当前发言者最相关的记忆与标签
-    let target_str = msg.user_id.to_string();
-    let member_memories = db.list_memories_for_chat(
-        &msg.memory_scope,
-        Some(&target_str),
-        cfg.memory_limit,
-    )?;
-    if !member_memories.is_empty() {
-        let mut lines = vec![format!(
-            "以下是你对当前发言者「{}」的相关记忆：",
-            msg.sender_name
-        )];
-        for mem in member_memories {
-            lines.push(format!("- [{}] {}", mem.kind, mem.content));
-        }
-        system_parts.push(lines.join("\n"));
-    }
-
-    let mut prompt = vec![ChatMessage {
-        role: "system".to_string(),
-        content: system_parts.join("\n\n"),
-    }];
-
-    // 按时间正序拼装最近 N 条聊天上下文
-    let recent = db.recent_messages(&msg.chat_id, cfg.recent_context_limit)?;
-    for row in recent {
-        if row.content.trim().is_empty() {
-            continue;
-        }
-        if row.sender_id == "self" {
-            prompt.push(ChatMessage {
-                role: "assistant".to_string(),
-                content: row.content,
-            });
-        } else {
-            prompt.push(ChatMessage {
-                role: "user".to_string(),
-                content: format!("{}: {}", row.sender_name, row.content),
-            });
-        }
-    }
-
-    Ok(prompt)
-}
-
-/// 启动主引擎：连上 OneBot v11，在 QQ 群和私聊中实时收发并保存记录到 SQLite。
+/// 启动主引擎：连上 OneBot v11，在 QQ 群和私聊中实时收发、组装记忆/知识库并记录 Token 账本。
 pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
     let db = Arc::new(Mutex::new(Database::open(&cfg.storage.db_path)?));
+
+    // 启动时滚动清理过期 AI 调用技术流水（严格不影响 messages 与 memories）
+    {
+        let guard = db.lock().expect("db mutex poisoned");
+        match prune_old_sessions(
+            &guard,
+            now_ms(),
+            cfg.storage.retain_session_days,
+            cfg.storage.max_session_rows,
+        ) {
+            Ok(pruned) if pruned > 0 => {
+                info!("已自动清理过期 AI 调用流水 {} 条（聊天记录与记忆完好）", pruned);
+            }
+            Err(err) => warn!("清理过期调用流水失败: {err}"),
+            _ => {}
+        }
+    }
+
     let llm = Arc::new(LlmClient::new(LlmConfig {
         base_url: cfg.llm.base_url.clone(),
         api_key: cfg.llm.api_key.clone(),
@@ -225,48 +233,84 @@ pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
                 }
 
                 if !should_reply(&cfg.bot, &msg) {
+                    info!(
+                        "[{}] 忽略消息 (at_me={}) {}: {}",
+                        msg.chat_id, msg.at_me, msg.sender_name, msg.text
+                    );
                     continue;
                 }
 
-                info!("[{}] {}: {}", msg.chat_id, msg.sender_name, msg.text);
+                info!(
+                    "[{}] 触发回复 (at_me={}) {}: {}",
+                    msg.chat_id, msg.at_me, msg.sender_name, msg.text
+                );
 
                 // 2. 异步调用大模型，避免阻塞其他群消息接收
                 let db_clone = Arc::clone(&db);
                 let llm_clone = Arc::clone(&llm);
                 let bot_cfg = cfg.bot.clone();
+                let storage_cfg = cfg.storage.clone();
+                let pricing_cfg = cfg.pricing.clone();
+                let model_name = cfg.llm.model.clone();
                 let out_tx = outgoing_tx.clone();
 
                 tokio::spawn(async move {
+                    let started_at = now_ms();
+                    let sender_id_str = msg.user_id.to_string();
                     let prompt = {
                         let guard = db_clone.lock().expect("db mutex poisoned");
-                        match build_prompt_messages(&guard, &bot_cfg, &msg) {
+                        match assemble_prompt(
+                            &guard,
+                            &ContextInput {
+                                chat_id: &msg.chat_id,
+                                memory_scope: &msg.memory_scope,
+                                sender_id: &sender_id_str,
+                                sender_name: &msg.sender_name,
+                                current_text: &msg.text,
+                                system_prompt: &bot_cfg.system_prompt,
+                                owner_qq: bot_cfg.owner_qq,
+                                recent_context_limit: bot_cfg.recent_context_limit,
+                                memory_limit: bot_cfg.memory_limit,
+                                kb_limit: bot_cfg.kb_context_limit,
+                            },
+                        ) {
                             Ok(p) => p,
                             Err(err) => {
-                                warn!("读取记忆或上下文失败: {err}");
+                                warn!("读取记忆、知识库或上下文失败: {err}");
                                 return;
                             }
                         }
                     };
 
+                    let session_id = format!("sess:{}:{}:{}", msg.chat_id, msg.message_id, started_at);
+
                     match llm_clone.chat_completion(&prompt).await {
                         Ok(reply) => {
+                            let ended_at = now_ms();
+                            let bubbles = split_reply_bubbles(&reply.content, bot_cfg.max_reply_bubbles);
                             info!(
-                                "[{}] 回复 ({}t/{}t): {}",
+                                "[{}] 回复 ({}t/{}t, {}气泡): {}",
                                 msg.chat_id,
                                 reply.usage.prompt_tokens,
                                 reply.usage.completion_tokens,
+                                bubbles.len(),
                                 reply.content
                             );
-                            let _ = out_tx
-                                .send(OutgoingMessage {
-                                    chat_type: msg.chat_type.clone(),
-                                    target_id: msg.target_id,
-                                    text: reply.content.clone(),
-                                })
-                                .await;
 
-                            let ts = now_ms();
-                            let source_id = format!("{}:self:{ts}", msg.chat_id);
+                            for (idx, bubble) in bubbles.iter().enumerate() {
+                                if idx > 0 {
+                                    tokio::time::sleep(Duration::from_millis(350)).await;
+                                }
+                                let _ = out_tx
+                                    .send(OutgoingMessage {
+                                        chat_type: msg.chat_type.clone(),
+                                        target_id: msg.target_id,
+                                        text: bubble.clone(),
+                                    })
+                                    .await;
+                            }
+
+                            let source_id = format!("{}:self:{ended_at}", msg.chat_id);
                             let guard = db_clone.lock().expect("db mutex poisoned");
                             let _ = guard.insert_message(&NewMessage {
                                 source_id: Some(&source_id),
@@ -276,11 +320,46 @@ pub async fn run_engine(cfg: AppConfig) -> Result<(), CoreError> {
                                 sender_name: "我",
                                 content: &reply.content,
                                 raw_segments_json: "[]",
-                                created_at: ts,
+                                created_at: ended_at,
                             });
+                            let _ = record_session(
+                                &guard,
+                                &session_id,
+                                &msg.chat_id,
+                                "ok",
+                                &model_name,
+                                reply.usage.prompt_tokens.max(0) as u64,
+                                reply.usage.completion_tokens.max(0) as u64,
+                                started_at,
+                                Some(ended_at),
+                                Some(&pricing_cfg),
+                                "{}",
+                            );
+                            let _ = prune_old_sessions(
+                                &guard,
+                                ended_at,
+                                storage_cfg.retain_session_days,
+                                storage_cfg.max_session_rows,
+                            );
                         }
                         Err(err) => {
+                            let ended_at = now_ms();
                             warn!("[{}] 调用大模型失败: {err}", msg.chat_id);
+                            let guard = db_clone.lock().expect("db mutex poisoned");
+                            let trace = format!("{{\"error\":\"{}\"}}", err.to_string().replace('"', "'"));
+                            let _ = record_session(
+                                &guard,
+                                &session_id,
+                                &msg.chat_id,
+                                "error",
+                                &model_name,
+                                0,
+                                0,
+                                started_at,
+                                Some(ended_at),
+                                Some(&pricing_cfg),
+                                &trace,
+                            );
                         }
                     }
                 });
@@ -300,16 +379,24 @@ mod tests {
         let example = include_str!("../../../config.example.toml");
         let cfg: AppConfig = toml::from_str(example).expect("parse example config");
         assert_eq!(cfg.storage.db_path, "data/qq-agent-rs.db");
+        assert_eq!(cfg.storage.retain_session_days, 14);
+        assert_eq!(cfg.storage.max_session_rows, 500);
         assert!(!cfg.bot.reply_all_group_messages);
+        assert_eq!(cfg.bot.kb_context_limit, 2);
+        assert_eq!(cfg.bot.max_reply_bubbles, 3);
     }
 
     #[test]
     fn group_reply_trigger_respects_allowlist_and_at_me() {
         let cfg = BotConfig {
             allow_groups: vec![2000000001],
+            owner_qq: 0,
             reply_all_group_messages: false,
+            trigger_keywords: vec!["小鲸鱼".into(), "DeepSeek".into()],
             recent_context_limit: 30,
             memory_limit: 20,
+            kb_context_limit: 2,
+            max_reply_bubbles: 3,
             system_prompt: String::new(),
         };
         let mut msg = IncomingMessage {
@@ -325,6 +412,9 @@ mod tests {
             timestamp_ms: 1000,
         };
         assert!(!should_reply(&cfg, &msg));
+        msg.text = "在吗 deepseek".into();
+        assert!(should_reply(&cfg, &msg));
+        msg.text = "hi".into();
         msg.at_me = true;
         assert!(should_reply(&cfg, &msg));
         msg.target_id = 2000000999;

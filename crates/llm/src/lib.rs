@@ -92,6 +92,7 @@ pub fn chat_completions_endpoint(base_url: &str) -> String {
 impl LlmClient {
     pub fn new(config: LlmConfig) -> Result<Self, LlmError> {
         let http = reqwest::Client::builder()
+            .user_agent("qq-agent-rs/0.1")
             .timeout(Duration::from_secs(config.timeout_secs.max(5)))
             .build()?;
         Ok(Self { http, config })

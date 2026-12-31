@@ -34,4 +34,5 @@ qq-agent-storage = { path = "crates/storage" }
 qq-agent-migrator = { path = "crates/migrator" }
 qq-agent-onebot = { path = "crates/onebot" }
 qq-agent-llm = { path = "crates/llm" }
+qq-agent-modules = { path = "crates/modules" }
 qq-agent-core = { path = "crates/core" }

@@ -29,11 +29,17 @@ timeout_secs = 60
 # 允许响应的群号列表（留空表示不限制，测试阶段强烈建议只填测试群）
 allow_groups = []
 owner_qq = 0
-# 群聊中默认只在被 @ 时回复，避免刷屏；设为 true 则响应群内所有消息
+# 群聊中默认只在被 @ 或命中关键词时回复，避免刷屏；设为 true 则响应群内所有消息
 reply_all_group_messages = false
+# 群聊关键词触发列表（不区分大小写，命中任一词即触发回复）
+trigger_keywords = []
 # 单群消息上下文回溯条数
 recent_context_limit = 30
 # 每次回复最多注入多少条相关记忆
 memory_limit = 20
+# 每次回复最多注入多少条知识库片段（0 表示关闭）
+kb_context_limit = 2
+# 多段落回复自动拆分为多条短气泡的上限（1 表示不拆分）
+max_reply_bubbles = 3
 # 机器人基础人设提示词（可按你的习惯修改）
 system_prompt = "你是一个自然、友善、简洁的 QQ 聊天助手。"

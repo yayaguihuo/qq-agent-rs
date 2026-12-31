@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 qq-agent-llm.workspace = true
+qq-agent-modules.workspace = true
 qq-agent-onebot.workspace = true
 qq-agent-storage.workspace = true
 serde.workspace = true

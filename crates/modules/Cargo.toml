@@ -3,3 +3,9 @@ name = "qq-agent-modules"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+qq-agent-llm.workspace = true
+qq-agent-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
