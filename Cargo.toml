@@ -20,8 +20,18 @@ license = "MIT"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"
 thiserror = "2"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 qq-agent-storage = { path = "crates/storage" }
 qq-agent-migrator = { path = "crates/migrator" }
+qq-agent-onebot = { path = "crates/onebot" }
+qq-agent-llm = { path = "crates/llm" }
+qq-agent-core = { path = "crates/core" }

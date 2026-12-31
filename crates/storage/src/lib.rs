@@ -40,6 +40,17 @@ pub struct MessageRow {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryRow {
+    pub id: i64,
+    pub scope: String,
+    pub target_id: String,
+    pub kind: String,
+    pub content: String,
+    pub weight: f64,
+    pub updated_at: i64,
+}
+
 impl Database {
     /// 打开或创建磁盘 SQLite 数据库，启用 WAL 模式与外键约束并初始化表结构。
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
@@ -96,6 +107,64 @@ impl Database {
         Ok(changed > 0)
     }
 
+    /// 按时间正序返回指定会话最近的 N 条消息（用于拼装大模型上下文）。
+    pub fn recent_messages(
+        &self,
+        chat_id: &str,
+        limit: usize,
+    ) -> Result<Vec<MessageRow>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chat_type, chat_id, sender_id, sender_name, content, created_at
+             FROM messages
+             WHERE chat_id = ?1
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?2",
+        )?;
+        let mut rows = stmt
+            .query_map(params![chat_id, limit as i64], map_message_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// 查询指定会话/成员权重最高的记忆与标签（用于注入提示词）。
+    pub fn list_memories_for_chat(
+        &self,
+        scope: &str,
+        target_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MemoryRow>, StorageError> {
+        let rows = match target_id {
+            Some(tid) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, scope, target_id, kind, content, weight, updated_at
+                     FROM memories
+                     WHERE scope = ?1 AND target_id = ?2
+                     ORDER BY weight DESC, updated_at DESC
+                     LIMIT ?3",
+                )?;
+                let collected = stmt
+                    .query_map(params![scope, tid, limit as i64], map_memory_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+            None => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, scope, target_id, kind, content, weight, updated_at
+                     FROM memories
+                     WHERE scope = ?1
+                     ORDER BY weight DESC, updated_at DESC
+                     LIMIT ?2",
+                )?;
+                let collected = stmt
+                    .query_map(params![scope, limit as i64], map_memory_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            }
+        };
+        Ok(rows)
+    }
+
     /// 使用 FTS5 全文索引检索历史聊天记录。
     pub fn search_messages(
         &self,
@@ -146,6 +215,18 @@ fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
     })
 }
 
+fn map_memory_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRow> {
+    Ok(MemoryRow {
+        id: row.get(0)?,
+        scope: row.get(1)?,
+        target_id: row.get(2)?,
+        kind: row.get(3)?,
+        content: row.get(4)?,
+        weight: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +269,11 @@ mod tests {
             .expect("fts search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].sender_name, "Alice");
+
+        let recent = db
+            .recent_messages("group_2000000001", 10)
+            .expect("recent messages");
+        assert_eq!(recent.len(), 1);
     }
 
     #[test]

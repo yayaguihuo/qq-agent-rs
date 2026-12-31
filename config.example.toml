@@ -10,7 +10,7 @@ retain_session_days = 14
 max_session_rows = 500
 
 [onebot]
-# 模式：forward（主动连接 OneBot WS 服务端）或 reverse（本地监听反向 WS）
+# 模式：forward（主动连接 OneBot v11 WS 服务端）
 mode = "forward"
 ws_url = "ws://127.0.0.1:3001"
 # 若协议端启用了鉴权，请填入 access token（切勿提交到 Git）
@@ -18,7 +18,7 @@ access_token = ""
 self_qq = 0
 
 [llm]
-# 支持 openai / anthropic / gemini
+# 目前 Phase 1 先支持 OpenAI 兼容接口（适配 OpenAI / DeepSeek / 中转站）
 dialect = "openai"
 base_url = "https://api.openai.com/v1"
 api_key = ""
@@ -26,12 +26,14 @@ model = "gpt-4o-mini"
 timeout_secs = 60
 
 [bot]
-# 允许响应的群号列表（留空表示不限制，测试阶段建议仅填测试群）
+# 允许响应的群号列表（留空表示不限制，测试阶段强烈建议只填测试群）
 allow_groups = []
 owner_qq = 0
+# 群聊中默认只在被 @ 时回复，避免刷屏；设为 true 则响应群内所有消息
+reply_all_group_messages = false
 # 单群消息上下文回溯条数
-recent_context_limit = 45
-
-[migrator]
-# 可选：原版 QQ Agent 数据目录路径（仅只读扫描，绝不修改原目录）
-legacy_data_dir = ""
+recent_context_limit = 30
+# 每次回复最多注入多少条相关记忆
+memory_limit = 20
+# 机器人基础人设提示词（可按你的习惯修改）
+system_prompt = "你是一个自然、友善、简洁的 QQ 聊天助手。"

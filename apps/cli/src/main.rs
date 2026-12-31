@@ -3,8 +3,10 @@ use std::time::Instant;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use qq_agent_core::{run_engine, AppConfig};
 use qq_agent_migrator::migrate_data_v05;
 use qq_agent_storage::Database;
+use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(name = "qq-agent-cli", version, about = "qq-agent-rs 命令行入口")]
@@ -30,11 +32,21 @@ enum Commands {
         #[arg(long, default_value = "data/qq-agent-rs.db")]
         db: PathBuf,
     },
+    /// 启动 QQ 聊天引擎（连接 OneBot v11 在 QQ 群/私聊中实时回复）
+    Serve {
+        /// 本地配置文件路径（请从 config.example.toml 复制并改名为 config.local.toml）
+        #[arg(long, default_value = "config.local.toml")]
+        config: PathBuf,
+    },
     /// 打印当前构建与架构状态
     Status,
 }
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
     let cli = Cli::parse();
 
     match cli.command {
@@ -67,8 +79,12 @@ fn main() -> Result<()> {
             );
             println!("  角色簿条目 (upsert): {} 条", report.char_profiles_upserted);
         }
+        Commands::Serve { config } => {
+            let cfg = AppConfig::load(&config)?;
+            run_engine(cfg).await?;
+        }
         Commands::Status => {
-            println!("qq-agent-rs v{} (Phase 1 迁移器已就绪)", env!("CARGO_PKG_VERSION"));
+            println!("qq-agent-rs v{} (Phase 1 聊天闭环已就绪)", env!("CARGO_PKG_VERSION"));
         }
     }
 
