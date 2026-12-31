@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/storage",
+    "crates/migrator",
+    "crates/onebot",
+    "crates/llm",
+    "crates/modules",
+    "crates/core",
+    "crates/plugin-host",
+    "apps/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+qq-agent-storage = { path = "crates/storage" }
