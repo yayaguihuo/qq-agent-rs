@@ -46,6 +46,8 @@ pub struct IncomingMessage {
     pub sender_name: String,
     pub message_id: i64,
     pub text: String,
+    pub image_urls: Vec<String>,
+    pub reply_to_id: Option<i64>,
     pub at_me: bool,
     pub timestamp_ms: i64,
 }
@@ -55,6 +57,30 @@ pub struct OutgoingMessage {
     pub chat_type: ChatType,
     pub target_id: i64,
     pub text: String,
+    pub image_file: Option<String>,
+    pub reply_to_id: Option<i64>,
+}
+
+impl OutgoingMessage {
+    pub fn text(chat_type: ChatType, target_id: i64, text: impl Into<String>) -> Self {
+        Self {
+            chat_type,
+            target_id,
+            text: text.into(),
+            image_file: None,
+            reply_to_id: None,
+        }
+    }
+
+    pub fn image(chat_type: ChatType, target_id: i64, file: impl Into<String>) -> Self {
+        Self {
+            chat_type,
+            target_id,
+            text: String::new(),
+            image_file: Some(file.into()),
+            reply_to_id: None,
+        }
+    }
 }
 
 /// 解析 OneBot v11 收到的 JSON 事件；非聊天消息或机器人自身消息返回 `None`。
@@ -109,8 +135,8 @@ pub fn parse_incoming_event(raw: &str, configured_self_qq: i64) -> Option<Incomi
         time_sec * 1000
     };
 
-    let (text, at_me) = extract_text_and_at(&v, self_id);
-    if text.trim().is_empty() && !at_me {
+    let (text, image_urls, reply_to_id, at_me) = extract_segments(&v, self_id);
+    if text.trim().is_empty() && image_urls.is_empty() && !at_me {
         return None;
     }
 
@@ -123,13 +149,17 @@ pub fn parse_incoming_event(raw: &str, configured_self_qq: i64) -> Option<Incomi
         sender_name,
         message_id,
         text: text.trim().to_string(),
+        image_urls,
+        reply_to_id,
         at_me,
         timestamp_ms,
     })
 }
 
-fn extract_text_and_at(v: &Value, self_id: i64) -> (String, bool) {
+fn extract_segments(v: &Value, self_id: i64) -> (String, Vec<String>, Option<i64>, bool) {
     let mut at_me = false;
+    let mut image_urls = Vec::new();
+    let mut reply_to_id = None;
     let self_str = self_id.to_string();
 
     if let Some(arr) = v.get("message").and_then(|m| m.as_array()) {
@@ -155,10 +185,30 @@ fn extract_text_and_at(v: &Value, self_id: i64) -> (String, bool) {
                         }
                     }
                 }
+                "image" => {
+                    let url = data
+                        .and_then(|d| d.get("url").or_else(|| d.get("file")))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if !url.is_empty() {
+                        image_urls.push(url.to_string());
+                    }
+                    parts.push("[图片]".to_string());
+                }
+                "reply" => {
+                    if let Some(id_val) = data.and_then(|d| d.get("id")) {
+                        reply_to_id = match id_val {
+                            Value::Number(n) => n.as_i64(),
+                            Value::String(s) => s.parse::<i64>().ok(),
+                            _ => None,
+                        };
+                    }
+                }
                 _ => {}
             }
         }
-        return (parts.join(""), at_me);
+        return (parts.join(""), image_urls, reply_to_id, at_me);
     }
 
     let raw = v
@@ -169,17 +219,33 @@ fn extract_text_and_at(v: &Value, self_id: i64) -> (String, bool) {
     if self_id > 0 && raw.contains(&format!("[CQ:at,qq={self_str}")) {
         at_me = true;
     }
-    (raw.to_string(), at_me)
+    (raw.to_string(), image_urls, reply_to_id, at_me)
 }
 
-/// 构造 OneBot v11 发送群消息/私聊消息的 JSON 请求。
+/// 构造 OneBot v11 发送群消息/私聊消息的 JSON 请求（支持纯文本、图片/表情包与引用回复）。
 pub fn build_send_action(msg: &OutgoingMessage) -> String {
+    let message_payload: Value = if msg.image_file.is_some() || msg.reply_to_id.is_some() {
+        let mut segs = Vec::new();
+        if let Some(rid) = msg.reply_to_id {
+            segs.push(json!({ "type": "reply", "data": { "id": rid.to_string() } }));
+        }
+        if !msg.text.trim().is_empty() {
+            segs.push(json!({ "type": "text", "data": { "text": msg.text } }));
+        }
+        if let Some(file) = &msg.image_file {
+            segs.push(json!({ "type": "image", "data": { "file": file } }));
+        }
+        Value::Array(segs)
+    } else {
+        Value::String(msg.text.clone())
+    };
+
     match msg.chat_type {
         ChatType::Group => json!({
             "action": "send_group_msg",
             "params": {
                 "group_id": msg.target_id,
-                "message": msg.text,
+                "message": message_payload,
             }
         })
         .to_string(),
@@ -187,7 +253,7 @@ pub fn build_send_action(msg: &OutgoingMessage) -> String {
             "action": "send_private_msg",
             "params": {
                 "user_id": msg.target_id,
-                "message": msg.text,
+                "message": message_payload,
             }
         })
         .to_string(),
@@ -282,7 +348,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_group_segment_message_with_at_me() {
+    fn parses_group_segment_message_with_at_me_and_image() {
         let raw = r#"{
             "post_type": "message",
             "message_type": "group",
@@ -293,8 +359,10 @@ mod tests {
             "time": 1700000000,
             "sender": { "card": "测试群友", "nickname": "nick" },
             "message": [
+                { "type": "reply", "data": { "id": "41" } },
                 { "type": "at", "data": { "qq": "1000000000" } },
-                { "type": "text", "data": { "text": " 你好呀" } }
+                { "type": "text", "data": { "text": " 看看这张图 " } },
+                { "type": "image", "data": { "file": "demo.png" } }
             ]
         }"#;
         let msg = parse_incoming_event(raw, 1000000000).expect("should parse");
@@ -302,7 +370,9 @@ mod tests {
         assert_eq!(msg.chat_id, "group_2000000001");
         assert_eq!(msg.memory_scope, "group:2000000001");
         assert_eq!(msg.sender_name, "测试群友");
-        assert_eq!(msg.text, "你好呀");
+        assert_eq!(msg.text, "看看这张图 [图片]");
+        assert_eq!(msg.image_urls, vec!["demo.png"]);
+        assert_eq!(msg.reply_to_id, Some(41));
         assert!(msg.at_me);
     }
 
@@ -319,15 +389,27 @@ mod tests {
     }
 
     #[test]
-    fn builds_valid_send_group_action() {
-        let payload = build_send_action(&OutgoingMessage {
-            chat_type: ChatType::Group,
-            target_id: 2000000001,
-            text: "收到！".to_string(),
-        });
-        let parsed: Value = serde_json::from_str(&payload).unwrap();
+    fn builds_valid_send_group_text_and_image_actions() {
+        let text_payload = build_send_action(&OutgoingMessage::text(
+            ChatType::Group,
+            2000000001,
+            "收到！",
+        ));
+        let parsed: Value = serde_json::from_str(&text_payload).unwrap();
         assert_eq!(parsed["action"], "send_group_msg");
         assert_eq!(parsed["params"]["group_id"], 2000000001);
         assert_eq!(parsed["params"]["message"], "收到！");
+
+        let img_payload = build_send_action(&OutgoingMessage::image(
+            ChatType::Group,
+            2000000001,
+            "memes/001.webp",
+        ));
+        let parsed_img: Value = serde_json::from_str(&img_payload).unwrap();
+        assert_eq!(parsed_img["params"]["message"][0]["type"], "image");
+        assert_eq!(
+            parsed_img["params"]["message"][0]["data"]["file"],
+            "memes/001.webp"
+        );
     }
 }

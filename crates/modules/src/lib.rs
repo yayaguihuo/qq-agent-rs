@@ -1,15 +1,16 @@
-//! Phase 2 原生核心功能模块：
-//! - `context`: 上下文、记忆、角色簿、主人识别、知识库注入与短气泡拆分
+//! 原生核心功能模块：
+//! - `context`: 上下文、记忆、角色簿、主人识别、知识库/翻旧账注入、字符预算保护与短气泡拆分
 //! - `history`: FTS5 聊天记录“翻旧账”检索
 //! - `kb`: 知识库 FTS5 检索与安全截断
 //! - `stickers`: 统一表情包检索
 //! - `ledger`: SQLite Token/费用账本与滚动清理（与记忆库严格隔离）
+//! - `safety`: 群聊冷却防刷屏、静音名单、翻旧账触发词解析与 `[sticker:...]` 标签提取
 
 pub mod context {
     use qq_agent_llm::ChatMessage;
     use qq_agent_storage::{Database, StorageError};
 
-    use crate::kb;
+    use crate::{history, kb};
 
     pub struct ContextInput<'a> {
         pub chat_id: &'a str,
@@ -22,9 +23,12 @@ pub mod context {
         pub recent_context_limit: usize,
         pub memory_limit: usize,
         pub kb_limit: usize,
+        pub history_query: Option<&'a str>,
+        pub enable_stickers: bool,
+        pub max_context_chars: usize,
     }
 
-    /// 拼装发往大模型的完整消息列表（人设 + 主人标识 + 角色簿 + 记忆 + 知识库片段 + 近期聊天记录）。
+    /// 拼装发往大模型的完整消息列表（人设 + 主人标识 + 角色簿 + 记忆 + 知识库 + 翻旧账 + 近期聊天记录 + 长度护栏）。
     pub fn assemble_prompt(
         db: &Database,
         input: &ContextInput<'_>,
@@ -36,6 +40,13 @@ pub mod context {
                 "身份提示：当前发言者「{}」是你的主人。",
                 input.sender_name
             ));
+        }
+
+        if input.enable_stickers {
+            system_parts.push(
+                "表情包提示：如果回复适合配一张表情包，可以在回复末尾附加一个 `[sticker:简短情绪词]`（例如 `[sticker:开心]`），系统会自动匹配表情图发送；不适合时不要加。"
+                    .to_string(),
+            );
         }
 
         // 角色簿注入：优先按 entity_id 精确查找，再按昵称模糊查找
@@ -77,6 +88,19 @@ pub mod context {
             }
         }
 
+        // 翻旧账：当用户显式要求查历史记录时，使用 FTS5 注入相关历史发言
+        if let Some(hq) = input.history_query {
+            let hits = history::search_history(db, Some(input.chat_id), hq, 5)?;
+            if !hits.is_empty() {
+                let mut lines = vec![format!("翻旧账检索「{hq}」命中的本群历史记录：")];
+                for row in hits {
+                    let snippet = kb::truncate_chars(&row.content.replace('\n', " "), 120);
+                    lines.push(format!("- {}: {}", row.sender_name, snippet));
+                }
+                system_parts.push(lines.join("\n"));
+            }
+        }
+
         // 知识库检索注入（仅当当前发言长度 >= 2 字符时触发，避免单字噪声）
         if input.kb_limit > 0 && input.current_text.trim().chars().count() >= 2 {
             let kb_hits = kb::search_knowledge(db, None, input.current_text, input.kb_limit)?;
@@ -90,29 +114,43 @@ pub mod context {
             }
         }
 
-        let mut prompt = vec![ChatMessage {
-            role: "system".to_string(),
-            content: system_parts.join("\n\n"),
-        }];
+        let system_content = system_parts.join("\n\n");
+        let mut used_chars = system_content.chars().count();
+        let budget = input.max_context_chars.max(2000);
 
         let recent = db.recent_messages(input.chat_id, input.recent_context_limit)?;
-        for row in recent {
+        let mut recent_msgs = Vec::new();
+        // 从最新消息倒序吃预算，确保最近对话永不被截断（context-guard）
+        for row in recent.into_iter().rev() {
             if row.content.trim().is_empty() {
                 continue;
             }
-            if row.sender_id == "self" {
-                prompt.push(ChatMessage {
+            let msg = if row.sender_id == "self" {
+                ChatMessage {
                     role: "assistant".to_string(),
                     content: row.content,
-                });
+                }
             } else {
-                prompt.push(ChatMessage {
+                ChatMessage {
                     role: "user".to_string(),
                     content: format!("{}: {}", row.sender_name, row.content),
-                });
+                }
+            };
+            let len = msg.content.chars().count();
+            if !recent_msgs.is_empty() && used_chars + len > budget {
+                break;
             }
+            used_chars += len;
+            recent_msgs.push(msg);
         }
+        recent_msgs.reverse();
 
+        let mut prompt = Vec::with_capacity(1 + recent_msgs.len());
+        prompt.push(ChatMessage {
+            role: "system".to_string(),
+            content: system_content,
+        });
+        prompt.extend(recent_msgs);
         Ok(prompt)
     }
 
@@ -141,6 +179,96 @@ pub mod context {
         let mut out = parts[..max_bubbles - 1].to_vec();
         out.push(parts[max_bubbles - 1..].join("\n\n"));
         out
+    }
+}
+
+pub mod safety {
+    use std::collections::{HashMap, HashSet};
+
+    /// 按会话记录冷却时间，防止高频消息引发刷屏或费用飙升。
+    #[derive(Debug, Default)]
+    pub struct CooldownTracker {
+        last_reply_ms: HashMap<String, i64>,
+    }
+
+    impl CooldownTracker {
+        pub fn allow_and_touch(&mut self, chat_id: &str, now_ms: i64, cooldown_secs: u64) -> bool {
+            if cooldown_secs == 0 {
+                return true;
+            }
+            let min_gap = (cooldown_secs as i64).saturating_mul(1000);
+            if let Some(&prev) = self.last_reply_ms.get(chat_id) {
+                if now_ms.saturating_sub(prev) < min_gap {
+                    return false;
+                }
+            }
+            self.last_reply_ms.insert(chat_id.to_string(), now_ms);
+            true
+        }
+    }
+
+    /// 静态配置 + 运行时 `/mute`、`/unmute` 静音名单。
+    #[derive(Debug, Default)]
+    pub struct MuteRegistry {
+        static_groups: HashSet<i64>,
+        static_users: HashSet<i64>,
+        runtime_muted_chats: HashSet<String>,
+    }
+
+    impl MuteRegistry {
+        pub fn new(mute_groups: &[i64], mute_users: &[i64]) -> Self {
+            Self {
+                static_groups: mute_groups.iter().copied().collect(),
+                static_users: mute_users.iter().copied().collect(),
+                runtime_muted_chats: HashSet::new(),
+            }
+        }
+
+        pub fn is_muted(&self, chat_id: &str, target_id: i64, user_id: i64) -> bool {
+            self.static_groups.contains(&target_id)
+                || self.static_users.contains(&user_id)
+                || self.runtime_muted_chats.contains(chat_id)
+        }
+
+        pub fn mute_chat(&mut self, chat_id: &str) {
+            self.runtime_muted_chats.insert(chat_id.to_string());
+        }
+
+        pub fn unmute_chat(&mut self, chat_id: &str) {
+            self.runtime_muted_chats.remove(chat_id);
+        }
+    }
+
+    /// 从大模型输出中提取 `[sticker:关键词]` 或 `[表情:关键词]`，并返回清理后的正文。
+    pub fn extract_sticker_directive(reply: &str) -> (String, Option<String>) {
+        for prefix in ["[sticker:", "[表情:"] {
+            if let Some(start) = reply.find(prefix) {
+                let after = &reply[start + prefix.len()..];
+                if let Some(end_rel) = after.find(']') {
+                    let kw = after[..end_rel].trim().to_string();
+                    let mut cleaned = String::with_capacity(reply.len());
+                    cleaned.push_str(&reply[..start]);
+                    cleaned.push_str(&after[end_rel + 1..]);
+                    let cleaned = cleaned.trim().to_string();
+                    return (cleaned, if kw.is_empty() { None } else { Some(kw) });
+                }
+            }
+        }
+        (reply.trim().to_string(), None)
+    }
+
+    /// 识别群聊中的“翻旧账”查询指令，返回待检索的关键词。
+    pub fn extract_history_query(text: &str) -> Option<String> {
+        let trimmed = text.trim();
+        for prefix in ["/查 ", "翻旧账 ", "查记录 ", "查一下以前 "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let kw = rest.trim();
+                if !kw.is_empty() {
+                    return Some(kw.to_string());
+                }
+            }
+        }
+        None
     }
 }
 
@@ -311,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn assemble_prompt_injects_owner_kb_and_recent_messages() {
+    fn assemble_prompt_injects_owner_kb_history_and_recent_messages() {
         let db = Database::open_in_memory().unwrap();
         db.replace_kb_file_chunks(
             "星露谷-钓鱼.md",
@@ -351,6 +479,9 @@ mod tests {
                 recent_context_limit: 10,
                 memory_limit: 5,
                 kb_limit: 2,
+                history_query: Some("鲶鱼"),
+                enable_stickers: true,
+                max_context_chars: 12000,
             },
         )
         .unwrap();
@@ -358,7 +489,35 @@ mod tests {
         assert_eq!(prompt.len(), 2);
         assert!(prompt[0].content.contains("是你的主人"));
         assert!(prompt[0].content.contains("星露谷-钓鱼"));
+        assert!(prompt[0].content.contains("翻旧账检索"));
+        assert!(prompt[0].content.contains("[sticker:"));
         assert_eq!(prompt[1].content, "Boss: 鲶鱼怎么钓");
+    }
+
+    #[test]
+    fn safety_cooldown_mute_and_sticker_directive() {
+        let mut cd = safety::CooldownTracker::default();
+        assert!(cd.allow_and_touch("group_1", 10_000, 3));
+        assert!(!cd.allow_and_touch("group_1", 12_000, 3));
+        assert!(cd.allow_and_touch("group_1", 13_500, 3));
+
+        let mut mute = safety::MuteRegistry::new(&[999], &[888]);
+        assert!(mute.is_muted("group_999", 999, 1));
+        assert!(mute.is_muted("group_1", 1, 888));
+        assert!(!mute.is_muted("group_1", 1, 2));
+        mute.mute_chat("group_1");
+        assert!(mute.is_muted("group_1", 1, 2));
+        mute.unmute_chat("group_1");
+        assert!(!mute.is_muted("group_1", 1, 2));
+
+        let (clean, kw) = safety::extract_sticker_directive("收到啦！ [sticker:开心]");
+        assert_eq!(clean, "收到啦！");
+        assert_eq!(kw.as_deref(), Some("开心"));
+
+        assert_eq!(
+            safety::extract_history_query("/查 星露谷").as_deref(),
+            Some("星露谷")
+        );
     }
 
     #[test]

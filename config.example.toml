@@ -33,6 +33,15 @@ owner_qq = 0
 reply_all_group_messages = false
 # 群聊关键词触发列表（不区分大小写，命中任一词即触发回复）
 trigger_keywords = []
+# 单群防刷屏回复冷却秒数（0 表示不限冷却）
+cooldown_secs = 3
+# 静态静音群号 / 用户 QQ 列表
+mute_groups = []
+mute_users = []
+# 允许回复时自动从统一表情包库匹配发送 [sticker:情绪词]
+enable_stickers = true
+# 单次上下文总字符数护栏（超限时优先保留最近消息，防止超出模型窗口）
+max_context_chars = 12000
 # 单群消息上下文回溯条数
 recent_context_limit = 30
 # 每次回复最多注入多少条相关记忆

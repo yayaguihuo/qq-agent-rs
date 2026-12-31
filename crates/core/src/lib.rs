@@ -1,4 +1,4 @@
-//! 核心对话引擎：串联 OneBot 收发、SQLite 记忆/知识库/角色簿上下文组装、大模型回复与 Token 账本。
+//! 核心对话引擎：串联 OneBot 收发、SQLite 记忆/知识库/角色簿上下文组装、安全护栏、表情包配图与 Token 账本。
 
 use std::collections::VecDeque;
 use std::fs;
@@ -8,7 +8,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qq_agent_llm::{LlmClient, LlmConfig, LlmError};
 use qq_agent_modules::context::{assemble_prompt, split_reply_bubbles, ContextInput};
-use qq_agent_modules::ledger::{prune_old_sessions, record_session, ModelPricing};
+use qq_agent_modules::ledger::{get_summary, prune_old_sessions, record_session, ModelPricing};
+use qq_agent_modules::safety::{
+    extract_history_query, extract_sticker_directive, CooldownTracker, MuteRegistry,
+};
+use qq_agent_modules::stickers;
 use qq_agent_onebot::{run_forward_ws, ChatType, IncomingMessage, OutgoingMessage};
 use qq_agent_storage::{Database, NewMessage, StorageError};
 use serde::Deserialize;
@@ -16,6 +20,7 @@ use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
+pub const ENGINE_NAME: &str = "qq-agent-rs";
 pub type EngineLogBuffer = Arc<Mutex<VecDeque<String>>>;
 
 fn push_log(logs: &Option<EngineLogBuffer>, line: String) {
@@ -28,8 +33,6 @@ fn push_log(logs: &Option<EngineLogBuffer>, line: String) {
         }
     }
 }
-
-pub const ENGINE_NAME: &str = "qq-agent-rs";
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -91,6 +94,16 @@ pub struct BotConfig {
     pub reply_all_group_messages: bool,
     #[serde(default)]
     pub trigger_keywords: Vec<String>,
+    #[serde(default = "default_cooldown_secs")]
+    pub cooldown_secs: u64,
+    #[serde(default)]
+    pub mute_groups: Vec<i64>,
+    #[serde(default)]
+    pub mute_users: Vec<i64>,
+    #[serde(default = "default_enable_stickers")]
+    pub enable_stickers: bool,
+    #[serde(default = "default_max_context_chars")]
+    pub max_context_chars: usize,
     #[serde(default = "default_recent_context_limit")]
     pub recent_context_limit: usize,
     #[serde(default = "default_memory_limit")]
@@ -113,6 +126,18 @@ fn default_max_session_rows() -> usize {
 
 fn default_timeout_secs() -> u64 {
     60
+}
+
+fn default_cooldown_secs() -> u64 {
+    3
+}
+
+fn default_enable_stickers() -> bool {
+    true
+}
+
+fn default_max_context_chars() -> usize {
+    12_000
 }
 
 fn default_recent_context_limit() -> usize {
@@ -160,7 +185,10 @@ fn should_reply(cfg: &BotConfig, msg: &IncomingMessage) -> bool {
             if !cfg.allow_groups.is_empty() && !cfg.allow_groups.contains(&msg.target_id) {
                 return false;
             }
-            cfg.reply_all_group_messages || msg.at_me || matches_trigger_keyword(cfg, &msg.text)
+            cfg.reply_all_group_messages
+                || msg.at_me
+                || matches_trigger_keyword(cfg, &msg.text)
+                || extract_history_query(&msg.text).is_some()
         }
     }
 }
@@ -170,6 +198,56 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// 处理主人专属快捷指令（`/status`、`/mute`、`/unmute`、`/remember <内容>`）。
+fn try_handle_owner_command(
+    db: &Database,
+    mute: &mut MuteRegistry,
+    cfg: &BotConfig,
+    msg: &IncomingMessage,
+) -> Option<String> {
+    if cfg.owner_qq == 0 || msg.user_id != cfg.owner_qq {
+        return None;
+    }
+    let trimmed = msg.text.trim();
+    if trimmed == "/mute" {
+        mute.mute_chat(&msg.chat_id);
+        return Some("收到，本会话已临时静音（发送 /unmute 恢复）。".to_string());
+    }
+    if trimmed == "/unmute" {
+        mute.unmute_chat(&msg.chat_id);
+        return Some("已解除静音，恢复正常回复。".to_string());
+    }
+    if trimmed == "/status" {
+        let stats = db.table_stats().ok()?;
+        let since_7d = now_ms().saturating_sub(7 * 86_400_000);
+        let led = get_summary(db, Some(since_7d)).ok()?;
+        return Some(format!(
+            "qq-agent-rs 运行正常\n消息 {} | 记忆 {} | 知识库 {} 段 | 表情包 {}\n近7天调用 {} 次 | 估算费用 ${:.4}",
+            stats.messages, stats.memories, stats.kb_docs, stats.stickers, led.total_calls, led.total_cost
+        ));
+    }
+    if let Some(content) = trimmed.strip_prefix("/remember ") {
+        let body = content.trim();
+        if body.is_empty() {
+            return Some("用法：/remember 需要记住的内容".to_string());
+        }
+        let ts = now_ms();
+        let sid = format!("owner-cmd:{}:{ts}", msg.chat_id);
+        let target = msg.user_id.to_string();
+        let _ = db.insert_memory(
+            Some(&sid),
+            &msg.memory_scope,
+            &target,
+            "long:owner",
+            body,
+            2.0,
+            ts,
+        );
+        return Some(format!("已写入长期记忆：{body}"));
+    }
+    None
 }
 
 /// 启动主引擎（CLI 入口，监听 Ctrl+C 优雅退出）。
@@ -189,6 +267,8 @@ pub async fn run_engine_with_shutdown(
     logs: Option<EngineLogBuffer>,
 ) -> Result<(), CoreError> {
     let db = Arc::new(Mutex::new(Database::open(&cfg.storage.db_path)?));
+    let mut cooldown = CooldownTracker::default();
+    let mut mute = MuteRegistry::new(&cfg.bot.mute_groups, &cfg.bot.mute_users);
 
     // 启动时滚动清理过期 AI 调用技术流水（严格不影响 messages 与 memories）
     {
@@ -264,6 +344,22 @@ pub async fn run_engine_with_shutdown(
                     }) {
                         warn!("保存收到的 QQ 消息失败: {err}");
                     }
+
+                    // 2. 主人快捷指令优先拦截（/status /mute /unmute /remember）
+                    if let Some(cmd_reply) = try_handle_owner_command(&guard, &mut mute, &cfg.bot, &msg) {
+                        let line = format!("[{}] 主人指令响应: {}", msg.chat_id, cmd_reply.replace('\n', " "));
+                        info!("{line}");
+                        push_log(&logs, line);
+                        let _ = outgoing_tx
+                            .send(OutgoingMessage::text(msg.chat_type.clone(), msg.target_id, cmd_reply))
+                            .await;
+                        continue;
+                    }
+                }
+
+                // 3. 静音名单检查
+                if mute.is_muted(&msg.chat_id, msg.target_id, msg.user_id) {
+                    continue;
                 }
 
                 if !should_reply(&cfg.bot, &msg) {
@@ -276,6 +372,16 @@ pub async fn run_engine_with_shutdown(
                     continue;
                 }
 
+                // 4. 群聊防刷屏冷却检查
+                if matches!(msg.chat_type, ChatType::Group)
+                    && !cooldown.allow_and_touch(&msg.chat_id, now_ms(), cfg.bot.cooldown_secs)
+                {
+                    let line = format!("[{}] 冷却中跳过 {}: {}", msg.chat_id, msg.sender_name, msg.text);
+                    info!("{line}");
+                    push_log(&logs, line);
+                    continue;
+                }
+
                 let trig_line = format!(
                     "[{}] 触发回复 (at_me={}) {}: {}",
                     msg.chat_id, msg.at_me, msg.sender_name, msg.text
@@ -283,7 +389,7 @@ pub async fn run_engine_with_shutdown(
                 info!("{trig_line}");
                 push_log(&logs, trig_line);
 
-                // 2. 异步调用大模型，避免阻塞其他群消息接收
+                // 5. 异步调用大模型，避免阻塞其他群消息接收
                 let db_clone = Arc::clone(&db);
                 let llm_clone = Arc::clone(&llm);
                 let bot_cfg = cfg.bot.clone();
@@ -296,6 +402,7 @@ pub async fn run_engine_with_shutdown(
                 tokio::spawn(async move {
                     let started_at = now_ms();
                     let sender_id_str = msg.user_id.to_string();
+                    let history_kw = extract_history_query(&msg.text);
                     let prompt = {
                         let guard = db_clone.lock().expect("db mutex poisoned");
                         match assemble_prompt(
@@ -311,6 +418,9 @@ pub async fn run_engine_with_shutdown(
                                 recent_context_limit: bot_cfg.recent_context_limit,
                                 memory_limit: bot_cfg.memory_limit,
                                 kb_limit: bot_cfg.kb_context_limit,
+                                history_query: history_kw.as_deref(),
+                                enable_stickers: bot_cfg.enable_stickers,
+                                max_context_chars: bot_cfg.max_context_chars,
                             },
                         ) {
                             Ok(p) => p,
@@ -326,14 +436,15 @@ pub async fn run_engine_with_shutdown(
                     match llm_clone.chat_completion(&prompt).await {
                         Ok(reply) => {
                             let ended_at = now_ms();
-                            let bubbles = split_reply_bubbles(&reply.content, bot_cfg.max_reply_bubbles);
+                            let (clean_text, sticker_kw) = extract_sticker_directive(&reply.content);
+                            let bubbles = split_reply_bubbles(&clean_text, bot_cfg.max_reply_bubbles);
                             let reply_line = format!(
                                 "[{}] 回复 ({}t/{}t, {}气泡): {}",
                                 msg.chat_id,
                                 reply.usage.prompt_tokens,
                                 reply.usage.completion_tokens,
                                 bubbles.len(),
-                                reply.content
+                                clean_text
                             );
                             info!("{reply_line}");
                             push_log(&logs_clone, reply_line);
@@ -343,11 +454,40 @@ pub async fn run_engine_with_shutdown(
                                     tokio::time::sleep(Duration::from_millis(350)).await;
                                 }
                                 let _ = out_tx
-                                    .send(OutgoingMessage {
-                                        chat_type: msg.chat_type.clone(),
-                                        target_id: msg.target_id,
-                                        text: bubble.clone(),
-                                    })
+                                    .send(OutgoingMessage::text(
+                                        msg.chat_type.clone(),
+                                        msg.target_id,
+                                        bubble.clone(),
+                                    ))
+                                    .await;
+                            }
+
+                            // 可选智能配表情包：从 3500+ 统一表情库检索并发送
+                            let sticker_file = if bot_cfg.enable_stickers {
+                                if let Some(kw) = sticker_kw {
+                                    let guard = db_clone.lock().expect("db mutex poisoned");
+                                    stickers::search_stickers(&guard, &kw, 1)
+                                        .ok()
+                                        .and_then(|v| v.into_iter().next())
+                                        .map(|row| {
+                                            let _ = guard.touch_sticker_used(row.id, ended_at);
+                                            row.file_path
+                                        })
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+
+                            if let Some(file) = sticker_file {
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                                let _ = out_tx
+                                    .send(OutgoingMessage::image(
+                                        msg.chat_type.clone(),
+                                        msg.target_id,
+                                        file,
+                                    ))
                                     .await;
                             }
 
@@ -359,7 +499,7 @@ pub async fn run_engine_with_shutdown(
                                 chat_id: &msg.chat_id,
                                 sender_id: "self",
                                 sender_name: "我",
-                                content: &reply.content,
+                                content: &clean_text,
                                 raw_segments_json: "[]",
                                 created_at: ended_at,
                             });
@@ -425,6 +565,8 @@ mod tests {
         assert!(!cfg.bot.reply_all_group_messages);
         assert_eq!(cfg.bot.kb_context_limit, 2);
         assert_eq!(cfg.bot.max_reply_bubbles, 3);
+        assert_eq!(cfg.bot.cooldown_secs, 3);
+        assert!(cfg.bot.enable_stickers);
     }
 
     #[test]
@@ -434,6 +576,11 @@ mod tests {
             owner_qq: 0,
             reply_all_group_messages: false,
             trigger_keywords: vec!["小鲸鱼".into(), "DeepSeek".into()],
+            cooldown_secs: 3,
+            mute_groups: vec![],
+            mute_users: vec![],
+            enable_stickers: true,
+            max_context_chars: 12000,
             recent_context_limit: 30,
             memory_limit: 20,
             kb_context_limit: 2,
@@ -449,16 +596,64 @@ mod tests {
             sender_name: "Alice".into(),
             message_id: 1,
             text: "hi".into(),
+            image_urls: vec![],
+            reply_to_id: None,
             at_me: false,
             timestamp_ms: 1000,
         };
         assert!(!should_reply(&cfg, &msg));
         msg.text = "在吗 deepseek".into();
         assert!(should_reply(&cfg, &msg));
+        msg.text = "/查 星露谷".into();
+        assert!(should_reply(&cfg, &msg));
         msg.text = "hi".into();
         msg.at_me = true;
         assert!(should_reply(&cfg, &msg));
         msg.target_id = 2000000999;
         assert!(!should_reply(&cfg, &msg));
+    }
+
+    #[test]
+    fn owner_commands_work_for_mute_and_remember() {
+        let db = Database::open_in_memory().unwrap();
+        let mut mute = MuteRegistry::default();
+        let cfg = BotConfig {
+            allow_groups: vec![2000000001],
+            owner_qq: 1000000001,
+            reply_all_group_messages: false,
+            trigger_keywords: vec![],
+            cooldown_secs: 3,
+            mute_groups: vec![],
+            mute_users: vec![],
+            enable_stickers: true,
+            max_context_chars: 12000,
+            recent_context_limit: 30,
+            memory_limit: 20,
+            kb_context_limit: 2,
+            max_reply_bubbles: 3,
+            system_prompt: String::new(),
+        };
+        let mut msg = IncomingMessage {
+            chat_type: ChatType::Group,
+            target_id: 2000000001,
+            chat_id: "group_2000000001".into(),
+            memory_scope: "group:2000000001".into(),
+            user_id: 1000000001,
+            sender_name: "Owner".into(),
+            message_id: 2,
+            text: "/mute".into(),
+            image_urls: vec![],
+            reply_to_id: None,
+            at_me: false,
+            timestamp_ms: 2000,
+        };
+        let r1 = try_handle_owner_command(&db, &mut mute, &cfg, &msg).unwrap();
+        assert!(r1.contains("静音"));
+        assert!(mute.is_muted(&msg.chat_id, msg.target_id, 999));
+
+        msg.text = "/remember 喜欢喝拿铁".into();
+        let r2 = try_handle_owner_command(&db, &mut mute, &cfg, &msg).unwrap();
+        assert!(r2.contains("喜欢喝拿铁"));
+        assert_eq!(db.table_stats().unwrap().memories, 1);
     }
 }
