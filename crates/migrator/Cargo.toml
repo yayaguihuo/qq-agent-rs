@@ -3,3 +3,10 @@ name = "qq-agent-migrator"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+qq-agent-storage.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
